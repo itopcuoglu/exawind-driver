@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Temporal convergence sweeps for the coupled SGF/UGF convecting Taylor vortex.
+
+The ctv1/2/3 inputs refine h and dt together (dt ~ h^2), which mostly measures
+spatial order. This script keeps the mesh fixed and refines only dt, at a fixed
+end time, for several outer-iteration settings, so the time accuracy of the
+coupling can be measured on its own.
+
+  setup:   write one run directory per (nonlinear_its, picard_its, dt) case
+  collect: read the error logs at the final time and print observed orders
+
+Example:
+  ./ctv_sweep.py setup --mesh 1 --levels 3 --nonlin 1 2 4 --picard 0 --out runs
+  (run every runs/*/ctv.yaml with kynema_driver from inside its directory)
+  ./ctv_sweep.py collect --out runs
+"""
+
+import argparse
+import math
+import pathlib
+import re
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+NCELL = {1: "64 64 32", 2: "128 128 64", 3: "256 256 128"}
+
+
+def sub(text, pattern, repl, path):
+    new, n = re.subn(pattern, repl, text, flags=re.M)
+    if n != 1:
+        sys.exit(f"{path}: expected one match for {pattern!r}, found {n}")
+    return new
+
+
+def setup(args):
+    out = pathlib.Path(args.out).resolve()
+    mesh = args.mesh
+    exo = HERE / f"ctv_mesh{mesh}.exo"
+    sgf_tmpl = (HERE / f"ctv-sgf{mesh}.inp").read_text()
+    ugf_tmpl = (HERE / f"ctv-ugf{mesh}.yaml").read_text()
+    drv_tmpl = (HERE / "ctv1.yaml").read_text()
+
+    for nl in args.nonlin:
+        for pic in args.picard:
+            for k in range(args.levels):
+                dt = args.dt0 / 2**k
+                nsteps = round(args.end_time / dt)
+                if abs(nsteps * dt - args.end_time) > 1e-12:
+                    sys.exit(f"end time {args.end_time} is not a multiple of dt {dt}")
+                case = out / f"m{mesh}_nl{nl}_pic{pic}" / f"dt{k}"
+                case.mkdir(parents=True, exist_ok=True)
+
+                sgf = sgf_tmpl
+                sgf = sub(sgf, r"^time\.fixed_dt\s*=.*$", f"time.fixed_dt = {dt!r}", "sgf")
+                sgf = sub(sgf, r"^time\.plot_interval\s*=.*$", f"time.plot_interval = {nsteps}", "sgf")
+                sgf = sub(sgf, r"^amr\.n_cell\s*=.*$", f"amr.n_cell = {NCELL[mesh]}", "sgf")
+                sgf = sub(sgf, r'^CTV\.error_log_file\s*=.*$', 'CTV.error_log_file = "ctv_sgf.log"', "sgf")
+                (case / "ctv-sgf.inp").write_text(sgf)
+
+                ugf = ugf_tmpl
+                ugf = sub(ugf, r"^(\s*mesh:).*$", rf"\1 {exo}", "ugf")
+                ugf = sub(ugf, r"^(\s*output_data_base_name:).*$", r"\1 out/ctv.e", "ugf")
+                ugf = sub(ugf, r"^(\s*output_frequency:) 10$", rf"\1 {nsteps}", "ugf")
+                ugf = sub(ugf, r"^(\s*file_name:).*$", r"\1 ctv_ugf.dat", "ugf")
+                ugf = sub(ugf, r"^(\s*time_step:).*$", rf"\1 {dt!r}", "ugf")
+                ugf = sub(ugf, r"^(\s*termination_step_count:).*$", rf"\1 {2 * nsteps}", "ugf")
+                (case / "ctv-ugf.yaml").write_text(ugf)
+
+                drv = drv_tmpl
+                drv = sub(drv, r"^(\s*-) ctv-ugf1\.yaml$", r"\1 ctv-ugf.yaml", "driver")
+                drv = sub(drv, r"^(\s*kynema_sgf_inp:).*$", r"\1 ctv-sgf.inp", "driver")
+                drv = sub(drv, r"^(\s*num_timesteps:).*$", rf"\1 {nsteps}", "driver")
+                drv = sub(
+                    drv,
+                    r"^(\s*)additional_picard_iterations:.*$",
+                    rf"\1additional_picard_iterations: {pic}\n\1nonlinear_iterations: {nl}",
+                    "driver",
+                )
+                (case / "ctv.yaml").write_text(drv)
+                print(case.relative_to(out), f"dt={dt!r} steps={nsteps}")
+
+
+def last_sgf(path):
+    rows = [l.split() for l in path.read_text().splitlines()[1:] if l.strip()]
+    t, *vals = rows[-1]
+    return float(t), dict(zip(["u", "v", "w", "gpx", "gpy", "gpz"], map(float, vals)))
+
+
+def last_ugf(path):
+    """Final-step L2 norm for each field component in a UGF solution_norm file."""
+    out, last = {}, -1
+    for line in path.read_text().splitlines():
+        p = line.split()
+        if len(p) == 7 and p[1].isdigit():
+            step = int(p[1])
+            if step > last:
+                out, last = {}, step
+            if step == last:
+                out[p[0]] = float(p[6])
+    return last, out
+
+
+def collect(args):
+    out = pathlib.Path(args.out).resolve()
+    for series in sorted(p for p in out.iterdir() if p.is_dir()):
+        cases = sorted(series.glob("dt*"), key=lambda p: int(p.name[2:]))
+        print(f"\n== {series.name}")
+        prev = None
+        for c in cases:
+            row = {}
+            try:
+                t, s = last_sgf(c / "ctv_sgf.log")
+                row.update({f"sgf_{k}": v for k, v in s.items()})
+                _, u = last_ugf(c / "ctv_ugf.dat")
+                row.update({f"ugf_{k}": v for k, v in u.items()})
+            except (FileNotFoundError, IndexError):
+                print(f"  {c.name}: missing or incomplete output")
+                prev = None
+                continue
+            if abs(t - args.end_time) > 1e-9:
+                print(f"  {c.name}: not finished (t={t:g} < {args.end_time:g})")
+                prev = None
+                continue
+            keys = ["sgf_u", "sgf_v", "ugf_velocity[0]", "ugf_velocity[1]", "sgf_gpx", "ugf_dpdx[0]"]
+            cells = []
+            for key in keys:
+                v = row.get(key, math.nan)
+                rate = ""
+                if prev and prev.get(key, 0) > 0 and v > 0:
+                    rate = f"({math.log2(prev[key] / v):+.2f})"
+                cells.append(f"{key}={v:.3e}{rate}")
+            print(f"  {c.name} t={t:g}  " + "  ".join(cells))
+            prev = row
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    s = sp.add_parser("setup")
+    s.add_argument("--mesh", type=int, choices=[1, 2, 3], default=1)
+    s.add_argument("--dt0", type=float, default=0.0125)
+    s.add_argument("--levels", type=int, default=4)
+    s.add_argument("--end-time", type=float, default=0.125)
+    s.add_argument("--nonlin", type=int, nargs="+", default=[1, 2, 4])
+    s.add_argument("--picard", type=int, nargs="+", default=[0])
+    s.add_argument("--out", default="runs")
+    c = sp.add_parser("collect")
+    c.add_argument("--out", default="runs")
+    c.add_argument("--end-time", type=float, default=0.125)
+    a = ap.parse_args()
+    setup(a) if a.cmd == "setup" else collect(a)
+
+
+if __name__ == "__main__":
+    main()
