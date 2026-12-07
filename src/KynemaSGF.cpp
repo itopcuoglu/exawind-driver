@@ -76,6 +76,7 @@ KynemaSGF::LaterPassPressure KynemaSGF::s_later_pass_pressure =
     KynemaSGF::LaterPassPressure::Received;
 
 bool KynemaSGF::s_pressure_time_levels = false;
+bool KynemaSGF::s_ptl_first_pass = true;
 
 void KynemaSGF::pre_advance_stage0(size_t inonlin)
 {
@@ -192,8 +193,8 @@ void KynemaSGF::pressure_time_levels_update()
             amrex::MultiFab::Copy(*m_p_first[lev], p(lev), 0, 0, 1, 0);
         }
         m_have_p_first = true;
-        // First step: no p^{n-1}, keep the received p^n
-        if (!m_have_p_prev) return;
+        // First step (no p^{n-1}) or first-pass rule off: keep received p^n
+        if (!m_have_p_prev || !s_ptl_first_pass) return;
     }
 
     for (int lev = 0; lev < nlevels; ++lev) {

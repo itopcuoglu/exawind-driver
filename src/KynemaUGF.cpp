@@ -89,6 +89,8 @@ void KynemaUGF::prepare_solver_epilog()
 }
 
 bool KynemaUGF::s_pressure_time_levels = false;
+KynemaUGF::FirstPass KynemaUGF::s_ptl_first_pass =
+    KynemaUGF::FirstPass::Extrapolate;
 
 void KynemaUGF::pre_advance_stage0(size_t inonlin)
 {
@@ -199,8 +201,9 @@ void KynemaUGF::pressure_time_levels_update()
             m_p_first.insert(m_p_first.end(), pd, pd + b->size());
         }
         m_have_p_first = true;
-        // First step: no p^{n-3/2}, keep the received p^{n-1/2}
-        if (!m_have_p_prev) return;
+        // First step (no p^{n-3/2}) or first-pass rule off: keep the
+        // received p^{n-1/2}
+        if (!m_have_p_prev || s_ptl_first_pass == FirstPass::None) return;
         if (m_p_prev.size() != m_p_first.size()) {
             throw std::runtime_error(
                 "pressure_time_levels: UGF node count changed between steps");
@@ -214,8 +217,13 @@ void KynemaUGF::pressure_time_levels_update()
         for (size_t in = 0; in < b->size(); ++in, ++idx) {
             if (ib[in] != -1) continue;
             if (first_pass) {
-                // p^{n+1} = 2.5 p^{n-1/2} - 1.5 p^{n-3/2}
-                pd[in] = 2.5 * m_p_first[idx] - 1.5 * m_p_prev[idx];
+                if (s_ptl_first_pass == FirstPass::Gentle) {
+                    // p^n = 1.5 p^{n-1/2} - 0.5 p^{n-3/2}
+                    pd[in] = 1.5 * m_p_first[idx] - 0.5 * m_p_prev[idx];
+                } else {
+                    // p^{n+1} = 2.5 p^{n-1/2} - 1.5 p^{n-3/2}
+                    pd[in] = 2.5 * m_p_first[idx] - 1.5 * m_p_prev[idx];
+                }
             } else {
                 // p^{n+1} = 1.5 p^{n+1/2} - 0.5 p^{n-1/2}
                 pd[in] = 1.5 * pd[in] - 0.5 * m_p_first[idx];

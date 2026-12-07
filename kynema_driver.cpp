@@ -214,6 +214,27 @@ int main(int argc, char** argv)
         }
         driver::KynemaSGF::s_pressure_time_levels = true;
         driver::KynemaUGF::s_pressure_time_levels = true;
+        // First-pass rules, each switchable: ptl_sgf_first_pass (bool),
+        // ptl_ugf_first_pass (extrapolate, gentle or none)
+        if (node["ptl_sgf_first_pass"]) {
+            driver::KynemaSGF::s_ptl_first_pass =
+                node["ptl_sgf_first_pass"].as<bool>();
+        }
+        if (node["ptl_ugf_first_pass"]) {
+            const auto which = node["ptl_ugf_first_pass"].as<std::string>();
+            using FP = driver::KynemaUGF::FirstPass;
+            if (which == "extrapolate") {
+                driver::KynemaUGF::s_ptl_first_pass = FP::Extrapolate;
+            } else if (which == "gentle") {
+                driver::KynemaUGF::s_ptl_first_pass = FP::Gentle;
+            } else if (which == "none") {
+                driver::KynemaUGF::s_ptl_first_pass = FP::None;
+            } else {
+                throw std::runtime_error(
+                    "ptl_ugf_first_pass must be extrapolate, gentle or none, "
+                    "got: " + which);
+            }
+        }
     }
     if (node["sgf_later_pass_pressure"]) {
         const auto which = node["sgf_later_pass_pressure"].as<std::string>();

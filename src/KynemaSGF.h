@@ -41,6 +41,9 @@ public:
     //! Give SGF its fringe pressure at n+1/2 on every exchange: from UGF's
     //! p^n and p^{n-1} on the first pass, and p^n and p^{n+1} on later ones
     static bool s_pressure_time_levels;
+    //! With pressure_time_levels: apply the first-pass rule (1.5 p^n -
+    //! 0.5 p^{n-1}); if false, the first pass keeps the received p^n
+    static bool s_ptl_first_pass;
 
     static void
     initialize(MPI_Comm comm, const std::string& inpfile, std::ofstream& out);

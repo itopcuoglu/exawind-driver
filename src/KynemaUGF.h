@@ -40,6 +40,11 @@ public:
     //! from SGF's p^{n-1/2} and p^{n-3/2} on the first pass and from
     //! p^{n-1/2} and p^{n+1/2} on later ones
     static bool s_pressure_time_levels;
+    //! With pressure_time_levels, the first-pass rule: extrapolate to n+1
+    //! (2.5 p^{n-1/2} - 1.5 p^{n-3/2}), gentle (1.5 p^{n-1/2} - 0.5
+    //! p^{n-3/2}, centred at n), or none (keep the received p^{n-1/2})
+    enum class FirstPass { Extrapolate, Gentle, None };
+    static FirstPass s_ptl_first_pass;
 
     static void initialize();
     static void finalize();

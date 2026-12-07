@@ -53,7 +53,10 @@ def setup(args):
                     sys.exit(f"end time {args.end_time} is not a multiple of dt {dt}")
                 tag = "" if args.nonlin_solvers == "both" else f"_{args.nonlin_solvers}only"
                 tag += {"received": "", "first": "_pfrozen", "average": "_pavg"}[args.sgf_later_pressure]
-                tag += "_ptl" if args.pressure_time_levels else ""
+                if args.pressure_time_levels:
+                    tag += "_ptl"
+                    if (args.ptl_sgf_first, args.ptl_ugf_first) != ("on", "extrapolate"):
+                        tag += f"_s{args.ptl_sgf_first}_u{args.ptl_ugf_first}"
                 series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
                 case = out / series / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
@@ -93,7 +96,11 @@ def setup(args):
                        if args.nonlin_solvers != "both" else "")
                     + (rf"\n\1sgf_later_pass_pressure: {args.sgf_later_pressure}"
                        if args.sgf_later_pressure != "received" else "")
-                    + (r"\n\1pressure_time_levels: true" if args.pressure_time_levels else ""),
+                    + (r"\n\1pressure_time_levels: true" if args.pressure_time_levels else "")
+                    + (r"\n\1ptl_sgf_first_pass: false"
+                       if args.pressure_time_levels and args.ptl_sgf_first == "off" else "")
+                    + (rf"\n\1ptl_ugf_first_pass: {args.ptl_ugf_first}"
+                       if args.pressure_time_levels and args.ptl_ugf_first != "extrapolate" else ""),
                     "driver",
                 )
                 (case / "ctv.yaml").write_text(drv)
@@ -175,6 +182,10 @@ def main():
                    help="fringe pressure SGF uses on outer iterations after the first (driver option)")
     s.add_argument("--pressure-time-levels", action="store_true",
                    help="time-consistent pressure exchange (driver option pressure_time_levels)")
+    s.add_argument("--ptl-sgf-first", choices=["on", "off"], default="on",
+                   help="with --pressure-time-levels: SGF first-pass rule")
+    s.add_argument("--ptl-ugf-first", choices=["extrapolate", "gentle", "none"], default="extrapolate",
+                   help="with --pressure-time-levels: UGF first-pass rule")
     s.add_argument("--standalone", action="store_true",
                    help="SGF-only runs; --nonlin sets incflo.fixed_point_iterations")
     s.add_argument("--out", default="runs")
