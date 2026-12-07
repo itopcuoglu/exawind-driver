@@ -2,6 +2,8 @@
 #include "src/incflo.H"
 #include "src/CFDSim.H"
 #include "src/core/SimTime.H"
+#include "src/core/FieldRepo.H"
+#include "src/core/field_ops.H"
 #include "src/utilities/console_io.H"
 #include "AMReX.H"
 #include "AMReX_ParmParse.H"
@@ -70,8 +72,11 @@ void KynemaSGF::prepare_solver_epilog()
     m_incflo.prepare_for_time_integration();
 }
 
+bool KynemaSGF::s_freeze_pressure_after_first_exchange = false;
+
 void KynemaSGF::pre_advance_stage0(size_t inonlin)
 {
+    m_inonlin = inonlin;
     if (inonlin < 1) {
         m_incflo.sim().time().new_timestep();
         m_incflo.regrid_and_update();
@@ -121,7 +126,23 @@ void KynemaSGF::register_solution()
     m_tgiface.register_solution(m_cell_vars, m_node_vars);
 }
 
-void KynemaSGF::update_solution() { m_tgiface.update_solution(); }
+void KynemaSGF::update_solution()
+{
+    if (!(s_freeze_pressure_after_first_exchange && m_inonlin > 0)) {
+        m_tgiface.update_solution();
+        return;
+    }
+
+    // Keep SGF's pressure, including the fringe values set by the first
+    // exchange of this time step; other fields are updated as usual
+    auto& p = m_incflo.repo().get_field("p");
+    const int ncomp = p.num_comp();
+    auto p_saved = m_incflo.repo().create_scratch_field(
+        ncomp, p.num_grow()[0], kynema_sgf::FieldLoc::NODE);
+    kynema_sgf::field_ops::copy(*p_saved, p, 0, 0, ncomp, p.num_grow());
+    m_tgiface.update_solution();
+    kynema_sgf::field_ops::copy(p, *p_saved, 0, 0, ncomp, p.num_grow());
+}
 
 int KynemaSGF::overset_update_interval()
 {

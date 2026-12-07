@@ -15,8 +15,15 @@ private:
     SGFTiogaIface m_tgiface;
     std::vector<std::string> m_cell_vars;
     std::vector<std::string> m_node_vars;
+    //! Current outer nonlinear iteration within the time step
+    size_t m_inonlin{0};
 
 public:
+    //! Debugging aid: on outer iterations after the first, keep SGF's
+    //! pressure through the overset exchange instead of taking the
+    //! interpolated pressure from the other solvers
+    static bool s_freeze_pressure_after_first_exchange;
+
     static void
     initialize(MPI_Comm comm, const std::string& inpfile, std::ofstream& out);
     static void finalize();

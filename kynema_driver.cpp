@@ -200,6 +200,12 @@ int main(int argc, char** argv)
     sim.set_holemap_alg(holemap_alg);
     // Debugging aid: which solvers re-solve on outer nonlinear iterations
     // after the first (both, sgf or ugf)
+    // Debugging aid: SGF keeps its pressure through exchanges on outer
+    // iterations after the first
+    if (node["sgf_freeze_pressure_after_first_exchange"]) {
+        driver::KynemaSGF::s_freeze_pressure_after_first_exchange =
+            node["sgf_freeze_pressure_after_first_exchange"].as<bool>();
+    }
     if (node["nonlinear_iteration_solvers"]) {
         sim.set_nonlinear_iteration_solvers(
             node["nonlinear_iteration_solvers"].as<std::string>());
