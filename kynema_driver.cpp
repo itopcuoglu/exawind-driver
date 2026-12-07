@@ -198,6 +198,12 @@ int main(int argc, char** argv)
                                  ? node["use_adaptive_holemap"].as<bool>()
                                  : false;
     sim.set_holemap_alg(holemap_alg);
+    // Debugging aid: which solvers re-solve on outer nonlinear iterations
+    // after the first (both, sgf or ugf)
+    if (node["nonlinear_iteration_solvers"]) {
+        sim.set_nonlinear_iteration_solvers(
+            node["nonlinear_iteration_solvers"].as<std::string>());
+    }
 
     if (num_timesteps < 0 && max_time < 0.) {
         throw std::runtime_error(

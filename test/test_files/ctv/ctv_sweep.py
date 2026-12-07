@@ -47,7 +47,8 @@ def setup(args):
                 nsteps = round(args.end_time / dt)
                 if abs(nsteps * dt - args.end_time) > 1e-12:
                     sys.exit(f"end time {args.end_time} is not a multiple of dt {dt}")
-                case = out / f"m{mesh}_nl{nl}_pic{pic}" / f"dt{k}"
+                tag = "" if args.nonlin_solvers == "both" else f"_{args.nonlin_solvers}only"
+                case = out / f"m{mesh}_nl{nl}_pic{pic}{tag}" / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
 
                 sgf = sgf_tmpl
@@ -73,7 +74,8 @@ def setup(args):
                 drv = sub(
                     drv,
                     r"^(\s*)additional_picard_iterations:.*$",
-                    rf"\1additional_picard_iterations: {pic}\n\1nonlinear_iterations: {nl}",
+                    rf"\1additional_picard_iterations: {pic}\n\1nonlinear_iterations: {nl}"
+                    + (rf"\n\1nonlinear_iteration_solvers: {args.nonlin_solvers}" if tag else ""),
                     "driver",
                 )
                 (case / "ctv.yaml").write_text(drv)
@@ -148,6 +150,8 @@ def main():
     s.add_argument("--end-time", type=float, default=0.125)
     s.add_argument("--nonlin", type=int, nargs="+", default=[1, 2, 4])
     s.add_argument("--picard", type=int, nargs="+", default=[0])
+    s.add_argument("--nonlin-solvers", choices=["both", "sgf", "ugf"], default="both",
+                   help="solvers that re-solve on outer iterations after the first (driver debug option)")
     s.add_argument("--out", default="runs")
     c = sp.add_parser("collect")
     c.add_argument("--out", default="runs")

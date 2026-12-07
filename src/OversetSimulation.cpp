@@ -131,6 +131,31 @@ void OversetSimulation::exchange_solution(bool increment_time)
     for (auto& ss : m_solvers) ss->call_update_solution();
 }
 
+void OversetSimulation::set_nonlinear_iteration_solvers(const std::string& which)
+{
+    if (which == "both") {
+        m_nonlin_sgf = m_nonlin_ugf = true;
+    } else if (which == "sgf") {
+        m_nonlin_sgf = true;
+        m_nonlin_ugf = false;
+    } else if (which == "ugf") {
+        m_nonlin_sgf = false;
+        m_nonlin_ugf = true;
+    } else {
+        throw std::runtime_error(
+            "nonlinear_iteration_solvers must be both, sgf or ugf, got: " +
+            which);
+    }
+    m_printer.echo("Outer nonlinear iterations after the first re-solve: " + which);
+}
+
+bool OversetSimulation::nonlin_active(KynemaSolver& ss, const size_t inonlin)
+    const
+{
+    if (inonlin < 1) return true;
+    return ss.is_amr() ? m_nonlin_sgf : m_nonlin_ugf;
+}
+
 void OversetSimulation::run_timesteps(
     const int add_pic_its,
     const int nonlinear_its,
@@ -165,6 +190,7 @@ void OversetSimulation::run_timesteps(
 
             double dt{1e8};
             for (auto& ss : m_solvers) {
+                if (!nonlin_active(*ss, inonlin)) continue;
                 ss->call_pre_advance_stage0(inonlin, increment_timer);
                 if (inonlin < 1 && !m_fixed_dt) {
                     dt = std::min(dt, ss->call_get_timestep_size());
@@ -178,17 +204,20 @@ void OversetSimulation::run_timesteps(
             }
 
             for (auto& ss : m_solvers)
-                ss->call_pre_advance_stage1(inonlin, increment_timer);
+                if (nonlin_active(*ss, inonlin))
+                    ss->call_pre_advance_stage1(inonlin, increment_timer);
 
             if (do_connectivity(nt)) perform_overset_connectivity();
 
             for (auto& ss : m_solvers)
-                ss->call_pre_advance_stage2(inonlin, increment_timer);
+                if (nonlin_active(*ss, inonlin))
+                    ss->call_pre_advance_stage2(inonlin, increment_timer);
 
             exchange_solution(increment_timer);
 
             for (auto& ss : m_solvers)
-                ss->call_advance_timestep(inonlin, increment_timer);
+                if (nonlin_active(*ss, inonlin))
+                    ss->call_advance_timestep(inonlin, increment_timer);
         }
 
         if (add_pic_its > 0) {

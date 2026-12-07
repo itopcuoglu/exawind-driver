@@ -33,6 +33,13 @@ private:
     //! Flag indicating whether all solvers use fixed dt. If any solver uses
     //! adaptive dt, then this flag will be false
     bool m_fixed_dt{true};
+
+    //! Solvers that re-solve on outer nonlinear iterations after the first
+    bool m_nonlin_sgf{true};
+    bool m_nonlin_ugf{true};
+
+    //! Does this solver take part in outer nonlinear iteration inonlin?
+    bool nonlin_active(KynemaSolver& ss, const size_t inonlin) const;
     //! Flag indicating whether initialization tasks have been performed
     bool m_initialized{false};
     //! Flag indicating if complementary comms have been initialized
@@ -86,6 +93,10 @@ public:
 
     //! Exchange solution between solvers
     void exchange_solution(const bool increment_time = false);
+
+    //! Choose which solvers re-solve on outer nonlinear iterations after the
+    //! first: "both" (default), "sgf" or "ugf"
+    void set_nonlinear_iteration_solvers(const std::string& which);
 
     //! Run prescribed number of timesteps
     void run_timesteps(
