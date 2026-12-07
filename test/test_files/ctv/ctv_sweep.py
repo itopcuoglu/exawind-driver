@@ -117,6 +117,11 @@ def collect(args):
                 print(f"  {c.name}: missing or incomplete output")
                 prev = None
                 continue
+            except ValueError:
+                # Overflowed values run together in the fixed-width log
+                print(f"  {c.name}: unreadable error log (run likely diverged)")
+                prev = None
+                continue
             if abs(t - args.end_time) > 1e-9:
                 print(f"  {c.name}: not finished (t={t:g} < {args.end_time:g})")
                 prev = None
