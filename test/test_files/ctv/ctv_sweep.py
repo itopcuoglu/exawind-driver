@@ -59,6 +59,7 @@ def setup(args):
                         tag += f"_s{args.ptl_sgf_first}_u{args.ptl_ugf_first}"
                 tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
                 tag += "_pm" if args.sgf_pin_pressure_mean else ""
+                tag += f"_ait{args.omega_max:g}" if args.relax == "aitken" else ""
                 tag += "_log" if args.log_exchange else ""
                 series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
                 case = out / series / f"dt{k}"
@@ -105,6 +106,8 @@ def setup(args):
                        if args.sgf_later_pressure != "received" else "")
                     + (r"\n\1pressure_time_levels: true" if args.pressure_time_levels else "")
                     + (r"\n\1log_exchange_changes: true" if args.log_exchange else "")
+                    + (rf"\n\1exchange_relaxation: aitken\n\1exchange_relaxation_omega_max: {args.omega_max:g}"
+                       if args.relax == "aitken" else "")
                     + (r"\n\1ptl_sgf_first_pass: false"
                        if args.pressure_time_levels and args.ptl_sgf_first == "off" else "")
                     + (rf"\n\1ptl_ugf_first_pass: {args.ptl_ugf_first}"
@@ -198,6 +201,10 @@ def main():
                    help="SGF incflo.overset_pin_pressure_mean = 1: remove the pressure mean after each projection")
     s.add_argument("--sgf-keep-fringe", type=int, choices=[0, 1, 2], default=0,
                    help="SGF incflo.overset_keep_fringe_velocity (1: after predictor RHS, 2: also after projection)")
+    s.add_argument("--relax", choices=["none", "aitken"], default="none",
+                   help="relaxation of received fringe values on outer iterations")
+    s.add_argument("--omega-max", type=float, default=5.0,
+                   help="upper clamp of the Aitken relaxation factor")
     s.add_argument("--log-exchange", action="store_true",
                    help="log per-exchange fringe-value changes (exchange_sgf.log, exchange_ugf.log)")
     s.add_argument("--standalone", action="store_true",

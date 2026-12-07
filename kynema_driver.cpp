@@ -1,3 +1,4 @@
+#include "ExchangeRelaxation.h"
 #include "KynemaSGF.h"
 #include "KynemaUGF.h"
 #include "OversetSimulation.h"
@@ -255,6 +256,23 @@ int main(int argc, char** argv)
         node["log_exchange_changes"].as<bool>()) {
         driver::KynemaSGF::s_log_exchange = true;
         driver::KynemaUGF::s_log_exchange = true;
+    }
+    if (node["exchange_relaxation"]) {
+        const auto which = node["exchange_relaxation"].as<std::string>();
+        if (which == "aitken") {
+            driver::exchange_relaxation::aitken = true;
+        } else if (which != "none") {
+            throw std::runtime_error(
+                "exchange_relaxation must be none or aitken, got: " + which);
+        }
+    }
+    if (node["exchange_relaxation_omega_min"]) {
+        driver::exchange_relaxation::omega_min =
+            node["exchange_relaxation_omega_min"].as<double>();
+    }
+    if (node["exchange_relaxation_omega_max"]) {
+        driver::exchange_relaxation::omega_max =
+            node["exchange_relaxation_omega_max"].as<double>();
     }
     if (node["nonlinear_iteration_solvers"]) {
         sim.set_nonlinear_iteration_solvers(

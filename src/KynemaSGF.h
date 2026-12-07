@@ -26,6 +26,15 @@ private:
     int m_log_pass{0};
     bool m_have_log_prev{false};
     std::vector<std::unique_ptr<amrex::MultiFab>> m_log_prev_vel, m_log_prev_p;
+    //! Aitken relaxation of received fringe values (ExchangeRelaxation.h)
+    struct RelaxState
+    {
+        bool have_res{false};
+        double omega{1.0};
+        double rr{0.0};
+    };
+    RelaxState m_relax_vel, m_relax_p;
+    std::vector<std::unique_ptr<amrex::MultiFab>> m_relax_res_vel, m_relax_res_p;
     void log_exchange_change();
     //! Fringe pressure received at this step's and the previous step's
     //! first exchange (UGF p^n and p^{n-1}); used with pressure_time_levels

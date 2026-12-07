@@ -1,4 +1,5 @@
 #include "KynemaUGF.h"
+#include "ExchangeRelaxation.h"
 #include "KynemaUGFEnv.h"
 #include "Realm.h"
 #include "TimeIntegrator.h"
@@ -171,14 +172,17 @@ void KynemaUGF::register_solution()
 void KynemaUGF::update_solution()
 {
     m_sim.timeIntegrator_->overset_->update_solution();
-    if (s_log_exchange) log_exchange_change();
+    if (s_log_exchange || exchange_relaxation::aitken) log_exchange_change();
     if (s_pressure_time_levels) pressure_time_levels_update();
 }
 
 void KynemaUGF::log_exchange_change()
 {
-    // See KynemaSGF::log_exchange_change. Locally owned fringe nodes only, so
-    // shared nodes count once.
+    // See KynemaSGF::log_exchange_change. Statistics and Aitken dot products
+    // use locally owned fringe nodes only, so shared nodes count once; the
+    // relaxation is applied to every local fringe node (owned, shared and
+    // aura), from values that agree across ranks, so copies stay consistent.
+    namespace er = exchange_relaxation;
     const auto& realms = m_sim.timeIntegrator_->realmVec_;
     if (realms.size() != 1u) {
         throw std::runtime_error(
@@ -193,23 +197,25 @@ void KynemaUGF::log_exchange_change()
         const char* name;
         stk::mesh::Field<double>* fld;
         std::vector<double>& prev;
+        std::vector<double>& res;
+        RelaxState& st;
     };
     Item items[] = {
         {"velocity",
          meta.get_field<double>(stk::topology::NODE_RANK, "velocity"),
-         m_log_prev_vel},
+         m_log_prev_vel, m_relax_res_vel, m_relax_vel},
         {"pressure",
          meta.get_field<double>(stk::topology::NODE_RANK, "pressure"),
-         m_log_prev_p}};
+         m_log_prev_p, m_relax_res_p, m_relax_p}};
 
     int rank = 0;
     MPI_Comm_rank(m_comm, &rank);
     std::ofstream out;
-    if (rank == 0) {
+    if (s_log_exchange && rank == 0) {
         out.open("exchange_ugf.log", std::ios::app);
         if (m_log_step == 0 && m_log_pass == 0) {
             out << "# step pass field rms_change max_change n_fringe "
-                   "mean_change\n";
+                   "mean_change omega\n";
         }
         out << std::setprecision(6) << std::scientific;
     }
@@ -217,39 +223,68 @@ void KynemaUGF::log_exchange_change()
         if (it.fld == nullptr || iblank == nullptr) {
             throw std::runtime_error("log_exchange_changes: missing UGF field");
         }
-        const stk::mesh::Selector sel =
-            meta.locally_owned_part() & stk::mesh::selectField(*it.fld);
+        const stk::mesh::Selector sel = stk::mesh::selectField(*it.fld);
         const auto& bkts = bulk.get_buckets(stk::topology::NODE_RANK, sel);
-        std::vector<double> cur;
-        double loc[3] = {0.0, 0.0, 0.0}; // sum of squares, fringe count, sum
+        std::vector<double> cur, d;
+        // sum of squares, fringe count, sum, r.r, r.r_prev (owned nodes)
+        double loc[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
         double lmax = 0.0;
         int nc = 1;
         size_t idx = 0;
         for (auto* b : bkts) {
             nc = static_cast<int>(stk::mesh::field_scalars_per_entity(*it.fld, *b));
-            const double* d = stk::mesh::field_data(*it.fld, *b);
+            const double* fd = stk::mesh::field_data(*it.fld, *b);
             const int* ib = stk::mesh::field_data(*iblank, *b);
+            const bool owned = b->owned();
             for (size_t in = 0; in < b->size(); ++in) {
+                const bool fringe = (ib[in] == -1);
+                if (fringe && owned) loc[1] += 1.0;
                 for (int n = 0; n < nc; ++n, ++idx) {
-                    const double v = d[in * nc + n];
+                    const double v = fd[in * nc + n];
                     cur.push_back(v);
-                    if (ib[in] != -1 || !m_have_log_prev) continue;
-                    const double dv = v - it.prev.at(idx);
+                    double dv = 0.0;
+                    if (fringe && m_have_log_prev) dv = v - it.prev.at(idx);
+                    d.push_back(dv);
+                    if (!fringe || !owned || !m_have_log_prev) continue;
                     loc[0] += dv * dv;
                     loc[2] += dv;
+                    loc[3] += dv * dv;
+                    if (it.st.have_res) loc[4] += dv * it.res.at(idx);
                     lmax = std::max(lmax, std::abs(dv));
                 }
-                if (ib[in] == -1) loc[1] += 1.0;
             }
         }
+        double omega = 1.0;
         if (m_have_log_prev) {
             if (cur.size() != it.prev.size()) {
                 throw std::runtime_error(
                     "log_exchange_changes: UGF node count changed");
             }
-            double glob[3], gmax;
-            MPI_Allreduce(loc, glob, 3, MPI_DOUBLE, MPI_SUM, m_comm);
+            double glob[5], gmax;
+            MPI_Allreduce(loc, glob, 5, MPI_DOUBLE, MPI_SUM, m_comm);
             MPI_Allreduce(&lmax, &gmax, 1, MPI_DOUBLE, MPI_MAX, m_comm);
+
+            // Relax from the step's third exchange on (pass >= 2)
+            if (er::aitken && m_log_pass >= 2 && it.st.have_res) {
+                omega = er::aitken_omega(it.st.omega, glob[3], glob[4], it.st.rr);
+            }
+            if (omega != 1.0) {
+                size_t k = 0;
+                for (auto* b : bkts) {
+                    double* fd = stk::mesh::field_data(*it.fld, *b);
+                    const int* ib = stk::mesh::field_data(*iblank, *b);
+                    for (size_t in = 0; in < b->size(); ++in) {
+                        for (int n = 0; n < nc; ++n, ++k) {
+                            if (ib[in] != -1) continue;
+                            fd[in * nc + n] = it.prev[k] + omega * d[k];
+                            cur[k] = fd[in * nc + n];
+                        }
+                    }
+                }
+                it.fld->modify_on_host();
+                it.fld->sync_to_device();
+            }
+
             if (out.is_open()) {
                 const double rms =
                     glob[1] > 0.0 ? std::sqrt(glob[0] / (glob[1] * nc)) : 0.0;
@@ -257,7 +292,15 @@ void KynemaUGF::log_exchange_change()
                     glob[1] > 0.0 ? glob[2] / (glob[1] * nc) : 0.0;
                 out << m_log_step << " " << m_log_pass << " " << it.name << " "
                     << rms << " " << gmax << " " << static_cast<long>(glob[1])
-                    << " " << mean << "\n";
+                    << " " << mean << " " << omega << "\n";
+            }
+            if (m_log_pass >= 1) {
+                it.res.swap(d);
+                it.st.have_res = true;
+                it.st.omega = omega;
+                it.st.rr = glob[3];
+            } else {
+                it.st.have_res = false;
             }
         }
         it.prev.swap(cur);
