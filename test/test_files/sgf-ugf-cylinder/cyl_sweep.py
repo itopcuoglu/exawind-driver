@@ -18,10 +18,12 @@ from the same flow:
   sweep:  one run per (passes, dt), restarted from the spin-up, over a window
           of the same length for every dt, with output at the window's end.
 
-SGF plot and UGF output are written when the step count is a multiple of the
-interval, so the spin-up step count must be a multiple of every window's step
-count. UGF restart files are decomposed, so sweeps must use the same number
-of UGF ranks as the spin-up.
+A spin-up can be continued at its own dt (spinup --from), for example with
+many passes so that the sweeps restart from a converged coupled state:
+restarting with a smaller dt from a state whose fringe and donor values still
+disagree gives a first-step pressure spike of order mismatch/dt and a lasting
+disturbance that does not shrink with dt. UGF restart files are decomposed,
+so all runs must use the same number of UGF ranks.
 
 Example:
   ./cyl_sweep.py spinup --dt 0.04 --steps 4096 --nonlin 4 --out runs
@@ -58,19 +60,39 @@ def tag_of(args):
     return tag
 
 
-def write_case(case, args, dt, nsteps, nl, out_every, spinup=None):
-    """One run directory. spinup: None for the spin-up itself, else a dict
-    with the spin-up directory, its step count and end time."""
+def read_info(sdir):
+    """Total step count, end time and dt of a spin-up directory."""
+    info = sdir / "spinup.info"
+    if info.is_file():
+        steps, time, dt = info.read_text().split()
+        return int(steps), float(time), float(dt)
+    # Spin-ups written before spinup.info: one run from t = 0
+    drv = (sdir / "cylinder.yaml").read_text()
+    steps = int(re.search(r"num_timesteps:\s*(\d+)", drv).group(1))
+    sgf = (sdir / "cylinder-sgf.inp").read_text()
+    dt = float(re.search(r"^time\.fixed_dt\s*=\s*(\S+)", sgf, re.M).group(1))
+    return steps, dt * steps, dt
+
+
+def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart=0):
+    """One run directory. spinup: None for a run from t = 0, else a dict with
+    the directory to restart from, its total step count and end time.
+    out_every: absolute step of the SGF plot / UGF output (and its multiples).
+    write_restart: absolute step at which to write the SGF checkpoint and UGF
+    restart files (0: none)."""
     case.mkdir(parents=True, exist_ok=True)
     restart = spinup is not None
+    # Nalu counts output and restart steps from t = 0, incflo from the
+    # step it restarted at
+    s0 = spinup["steps"] if restart else 0
 
     # --- SGF ---
     sgf = (HERE / "cylinder-sgf.inp").read_text()
     sgf = sub(sgf, r"^time\.fixed_dt\s*=.*$", f"time.fixed_dt = {dt!r}", "sgf")
-    sgf = sub(sgf, r"^time\.plot_interval\s*=.*$", f"time.plot_interval = {out_every}", "sgf")
+    sgf = sub(sgf, r"^time\.plot_interval\s*=.*$", f"time.plot_interval = {out_every - s0}", "sgf")
     sgf = sub(
         sgf, r"^time\.checkpoint_interval\s*=.*$",
-        f"time.checkpoint_interval = {-1 if restart else nsteps}", "sgf")
+        f"time.checkpoint_interval = {write_restart - s0 if write_restart else -1}", "sgf")
     if restart:
         chk = spinup["dir"] / f"chk{spinup['steps']:05d}"
         sgf += f'io.restart_file = "{chk}"\n'
@@ -106,7 +128,7 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None):
         restart_block = (
             "    restart:\n"
             "      restart_data_base_name: rst/cylinder.rst\n"
-            "      restart_frequency: 100000000\n"
+            f"      restart_frequency: {write_restart or 100000000}\n"
             f"      restart_time: {spinup['time']!r}\n\n")
     else:
         ugf = sub(ugf, r"^(\s*mesh:).*$", rf"\1 {MESH}", "ugf")
@@ -114,7 +136,7 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None):
         restart_block = (
             "    restart:\n"
             "      restart_data_base_name: rst/cylinder.rst\n"
-            f"      restart_frequency: {nsteps}\n\n")
+            f"      restart_frequency: {write_restart or 100000000}\n\n")
     ugf = sub(ugf, r"^(    output:\n)", restart_block + r"\1", "ugf")
     (case / "cylinder-ugf.yaml").write_text(ugf)
 
@@ -140,34 +162,43 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None):
 
 
 def spinup(args):
+    """A spin-up from t = 0, or (--from) a continuation of one at its own dt,
+    e.g. with many passes so that the state the sweeps restart from is a
+    converged coupled state."""
     out = pathlib.Path(args.out).resolve()
-    case = out / "spinup"
+    case = out / args.name
+    sp, prev = None, 0
+    if args.restart_from:
+        sdir = pathlib.Path(args.restart_from).resolve()
+        prev, t0, dt0 = read_info(sdir)
+        if abs(dt0 - args.dt) > 1e-12:
+            sys.exit(f"continuation must keep the spin-up dt {dt0}")
+        sp = {"dir": sdir, "steps": prev, "time": t0}
+    total = prev + args.steps
     write_case(case, args, args.dt, args.steps, args.nonlin[0],
-               out_every=args.plot_every or args.steps)
-    print(case, f"dt={args.dt!r} steps={args.steps} t_end={args.dt * args.steps!r}")
+               out_every=args.plot_every or total, spinup=sp, write_restart=total)
+    (case / "spinup.info").write_text(f"{total} {args.dt * total!r} {args.dt!r}\n")
+    print(case, f"dt={args.dt!r} steps={args.steps} total={total} t_end={args.dt * total!r}")
 
 
 def sweep(args):
     out = pathlib.Path(args.out).resolve()
     sdir = pathlib.Path(args.spinup).resolve()
-    drv = (sdir / "cylinder.yaml").read_text()
-    s_steps = int(re.search(r"num_timesteps:\s*(\d+)", drv).group(1))
-    sgf = (sdir / "cylinder-sgf.inp").read_text()
-    s_dt = float(re.search(r"^time\.fixed_dt\s*=\s*(\S+)", sgf, re.M).group(1))
-    sp = {"dir": sdir, "steps": s_steps, "time": s_dt * s_steps}
+    s_steps, s_time, s_dt = read_info(sdir)
+    sp = {"dir": sdir, "steps": s_steps, "time": s_time}
     for nl in args.nonlin:
         for k in range(args.levels):
             dt = args.dt0 / 2**k
             n = round(args.window / dt)
             if abs(n * dt - args.window) > 1e-9:
                 sys.exit(f"window {args.window} is not a multiple of dt {dt}")
-            if s_steps % n:
-                sys.exit(f"spin-up steps {s_steps} not a multiple of {n} (dt {dt})")
             if dt < 0.1 * s_dt:
                 sys.exit(f"dt {dt} < 0.1 x spin-up dt {s_dt}: SGF would switch "
                          "to its small-dt projection on the first step")
             case = out / f"nl{nl}{tag_of(args)}" / f"dt{k}"
-            write_case(case, args, dt, n, nl, out_every=n, spinup=sp)
+            # Output only at the window end: the first multiple of the
+            # interval after the restart step
+            write_case(case, args, dt, n, nl, out_every=s_steps + n, spinup=sp)
             print(case.relative_to(out), f"dt={dt!r} steps={n}")
 
 
@@ -191,6 +222,9 @@ def main():
         s.add_argument("--ugf-tol", type=float, default=1e-8,
                        help="UGF linear solver tolerance (test input: 1e-5)")
     s = sp.choices["spinup"]
+    s.add_argument("--name", default="spinup", help="run directory name under --out")
+    s.add_argument("--from", dest="restart_from",
+                   help="continue this spin-up (same dt) instead of starting at t = 0")
     s.add_argument("--dt", type=float, default=0.04)
     s.add_argument("--steps", type=int, default=4096)
     s.add_argument("--plot-every", type=int, default=0,
