@@ -57,6 +57,7 @@ def setup(args):
                     tag += "_ptl"
                     if (args.ptl_sgf_first, args.ptl_ugf_first) != ("on", "extrapolate"):
                         tag += f"_s{args.ptl_sgf_first}_u{args.ptl_ugf_first}"
+                tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
                 series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
                 case = out / series / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
@@ -66,6 +67,8 @@ def setup(args):
                 sgf = sub(sgf, r"^time\.plot_interval\s*=.*$", f"time.plot_interval = {nsteps}", "sgf")
                 sgf = sub(sgf, r"^amr\.n_cell\s*=.*$", f"amr.n_cell = {NCELL[mesh]}", "sgf")
                 sgf = sub(sgf, r'^CTV\.error_log_file\s*=.*$', 'CTV.error_log_file = "ctv_sgf.log"', "sgf")
+                if args.sgf_keep_fringe:
+                    sgf += f"incflo.overset_keep_fringe_velocity = {args.sgf_keep_fringe}\n"
                 if args.standalone:
                     sgf = sub(sgf, r"^time\.stop_time\s*=.*$", f"time.stop_time = {args.end_time!r}", "sgf")
                     sgf = sub(sgf, r"^time\.max_step\s*=.*$", f"time.max_step = {nsteps}", "sgf")
@@ -186,6 +189,8 @@ def main():
                    help="with --pressure-time-levels: SGF first-pass rule")
     s.add_argument("--ptl-ugf-first", choices=["extrapolate", "gentle", "none"], default="extrapolate",
                    help="with --pressure-time-levels: UGF first-pass rule")
+    s.add_argument("--sgf-keep-fringe", type=int, choices=[0, 1, 2], default=0,
+                   help="SGF incflo.overset_keep_fringe_velocity (1: after predictor RHS, 2: also after projection)")
     s.add_argument("--standalone", action="store_true",
                    help="SGF-only runs; --nonlin sets incflo.fixed_point_iterations")
     s.add_argument("--out", default="runs")
