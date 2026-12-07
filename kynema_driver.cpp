@@ -203,6 +203,18 @@ int main(int argc, char** argv)
     // Fringe pressure SGF uses on outer iterations after the first:
     // received (default), first (kept from the step's first exchange) or
     // average (of the two, time-centred)
+    // Time-consistent pressure exchange: each solver's fringe pressure is
+    // formed at the time level it uses (SGF n+1/2, UGF n+1)
+    if (node["pressure_time_levels"] &&
+        node["pressure_time_levels"].as<bool>()) {
+        if (node["sgf_later_pass_pressure"]) {
+            throw std::runtime_error(
+                "pressure_time_levels and sgf_later_pass_pressure are "
+                "mutually exclusive");
+        }
+        driver::KynemaSGF::s_pressure_time_levels = true;
+        driver::KynemaUGF::s_pressure_time_levels = true;
+    }
     if (node["sgf_later_pass_pressure"]) {
         const auto which = node["sgf_later_pass_pressure"].as<std::string>();
         using LPP = driver::KynemaSGF::LaterPassPressure;

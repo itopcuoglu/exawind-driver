@@ -23,8 +23,24 @@ private:
     std::vector<std::string> m_fnames;
     int m_ncomps;
     int m_id;
+    //! Exchanges received so far in this time step
+    int m_exchanges_in_step{0};
+    //! Pressure received at this step's and the previous step's first
+    //! exchange (SGF p^{n-1/2} and p^{n-3/2}), one entry per node in bucket
+    //! order; used with pressure_time_levels
+    std::vector<double> m_p_first;
+    std::vector<double> m_p_prev;
+    bool m_have_p_first{false};
+    bool m_have_p_prev{false};
+
+    void pressure_time_levels_update();
 
 public:
+    //! Give UGF its fringe pressure at n+1 on every exchange, extrapolated
+    //! from SGF's p^{n-1/2} and p^{n-3/2} on the first pass and from
+    //! p^{n-1/2} and p^{n+1/2} on later ones
+    static bool s_pressure_time_levels;
+
     static void initialize();
     static void finalize();
     static std::string change_file_name_suffix(

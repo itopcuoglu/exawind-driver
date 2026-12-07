@@ -5,6 +5,11 @@
 #include "overset/ExtOverset.h"
 #include "overset/TiogaRef.h"
 
+#include "stk_mesh/base/BulkData.hpp"
+#include "stk_mesh/base/Field.hpp"
+#include "stk_mesh/base/MetaData.hpp"
+#include "stk_mesh/base/Selector.hpp"
+
 #include "Kokkos_Core.hpp"
 #include "tioga.h"
 #include "HypreNGP.h"
@@ -83,8 +88,11 @@ void KynemaUGF::prepare_solver_epilog()
         realm->output_converged_results();
 }
 
+bool KynemaUGF::s_pressure_time_levels = false;
+
 void KynemaUGF::pre_advance_stage0(size_t inonlin)
 {
+    if (inonlin < 1) m_exchanges_in_step = 0;
     m_sim.timeIntegrator_->prepare_time_step(inonlin);
 }
 
@@ -152,6 +160,70 @@ void KynemaUGF::register_solution()
 void KynemaUGF::update_solution()
 {
     m_sim.timeIntegrator_->overset_->update_solution();
+    if (s_pressure_time_levels) pressure_time_levels_update();
+}
+
+void KynemaUGF::pressure_time_levels_update()
+{
+    // On entry, fringe nodes (iblank == -1) of pressure (NP1) hold the value
+    // just received from SGF: its previous projection p^{n-1/2} on the
+    // step's first exchange, and its latest p^{n+1/2} on later ones. UGF
+    // holds fringe pressure fixed and uses it as p^{n+1}.
+    const auto& realms = m_sim.timeIntegrator_->realmVec_;
+    if (realms.size() != 1u) {
+        throw std::runtime_error(
+            "pressure_time_levels supports one UGF realm per solver");
+    }
+    auto* realm = realms.at(0);
+    auto& meta = realm->meta_data();
+    auto& bulk = realm->bulk_data();
+    auto* pres = meta.get_field<double>(stk::topology::NODE_RANK, "pressure");
+    const auto* iblank = meta.get_field<int>(stk::topology::NODE_RANK, "iblank");
+    if (pres == nullptr || iblank == nullptr) {
+        throw std::runtime_error("pressure_time_levels: missing UGF fields");
+    }
+
+    const stk::mesh::Selector sel = stk::mesh::selectField(*pres);
+    const auto& bkts = bulk.get_buckets(stk::topology::NODE_RANK, sel);
+    const bool first_pass = (m_exchanges_in_step == 0);
+    ++m_exchanges_in_step;
+
+    if (first_pass) {
+        if (m_have_p_first) {
+            std::swap(m_p_prev, m_p_first);
+            m_have_p_prev = true;
+        }
+        m_p_first.clear();
+        for (auto* b : bkts) {
+            const double* pd = stk::mesh::field_data(*pres, *b);
+            m_p_first.insert(m_p_first.end(), pd, pd + b->size());
+        }
+        m_have_p_first = true;
+        // First step: no p^{n-3/2}, keep the received p^{n-1/2}
+        if (!m_have_p_prev) return;
+        if (m_p_prev.size() != m_p_first.size()) {
+            throw std::runtime_error(
+                "pressure_time_levels: UGF node count changed between steps");
+        }
+    }
+
+    size_t idx = 0;
+    for (auto* b : bkts) {
+        double* pd = stk::mesh::field_data(*pres, *b);
+        const int* ib = stk::mesh::field_data(*iblank, *b);
+        for (size_t in = 0; in < b->size(); ++in, ++idx) {
+            if (ib[in] != -1) continue;
+            if (first_pass) {
+                // p^{n+1} = 2.5 p^{n-1/2} - 1.5 p^{n-3/2}
+                pd[in] = 2.5 * m_p_first[idx] - 1.5 * m_p_prev[idx];
+            } else {
+                // p^{n+1} = 1.5 p^{n+1/2} - 0.5 p^{n-1/2}
+                pd[in] = 1.5 * pd[in] - 0.5 * m_p_first[idx];
+            }
+        }
+    }
+    pres->modify_on_host();
+    pres->sync_to_device();
 }
 
 int KynemaUGF::overset_update_interval()

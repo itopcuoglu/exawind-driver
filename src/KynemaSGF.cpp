@@ -75,9 +75,12 @@ void KynemaSGF::prepare_solver_epilog()
 KynemaSGF::LaterPassPressure KynemaSGF::s_later_pass_pressure =
     KynemaSGF::LaterPassPressure::Received;
 
+bool KynemaSGF::s_pressure_time_levels = false;
+
 void KynemaSGF::pre_advance_stage0(size_t inonlin)
 {
     m_inonlin = inonlin;
+    if (inonlin < 1) m_exchanges_in_step = 0;
     if (inonlin < 1) {
         m_incflo.sim().time().new_timestep();
         m_incflo.regrid_and_update();
@@ -129,6 +132,12 @@ void KynemaSGF::register_solution()
 
 void KynemaSGF::update_solution()
 {
+    if (s_pressure_time_levels) {
+        m_tgiface.update_solution();
+        pressure_time_levels_update();
+        return;
+    }
+
     if (s_later_pass_pressure == LaterPassPressure::Received ||
         m_inonlin < 1) {
         m_tgiface.update_solution();
@@ -153,6 +162,74 @@ void KynemaSGF::update_solution()
         kynema_sgf::field_ops::lincomb(
             p, 0.5, *p_saved, 0, 0.5, p, 0, 0, ncomp, p.num_grow());
     }
+}
+
+void KynemaSGF::pressure_time_levels_update()
+{
+    // On entry, fringe nodes (iblank_node == -1) of p hold the value just
+    // received from UGF: p^n on the step's first exchange (UGF's NP1 is a
+    // copy of p^n then) and UGF's latest p^{n+1} on later ones.
+    auto& repo = m_incflo.repo();
+    auto& p = repo.get_field("p");
+    const auto& iblank = repo.get_int_field("iblank_node");
+    const int nlevels = repo.num_active_levels();
+    const bool first_pass = (m_exchanges_in_step == 0);
+    ++m_exchanges_in_step;
+
+    if (first_pass) {
+        // Rotate: last step's first-exchange values become p^{n-1}
+        if (m_have_p_first) {
+            std::swap(m_p_prev, m_p_first);
+            m_have_p_prev = true;
+        }
+        m_p_first.resize(nlevels);
+        for (int lev = 0; lev < nlevels; ++lev) {
+            if (!m_p_first[lev]) {
+                m_p_first[lev] = std::make_unique<amrex::MultiFab>(
+                    p(lev).boxArray(), p(lev).DistributionMap(),
+                    p(lev).nComp(), 0);
+            }
+            amrex::MultiFab::Copy(*m_p_first[lev], p(lev), 0, 0, 1, 0);
+        }
+        m_have_p_first = true;
+        // First step: no p^{n-1}, keep the received p^n
+        if (!m_have_p_prev) return;
+    }
+
+    for (int lev = 0; lev < nlevels; ++lev) {
+        const auto& ib = iblank(lev).const_arrays();
+        const auto& pa = p(lev).arrays();
+        const auto& pn = m_p_first[lev]->const_arrays();
+        if (first_pass) {
+            // p^{n+1/2} = 1.5 p^n - 0.5 p^{n-1}
+            const auto& pnm1 = m_p_prev[lev]->const_arrays();
+            amrex::ParallelFor(
+                p(lev), amrex::IntVect(0),
+                [=] AMREX_GPU_DEVICE(int nbx, int i, int j, int k) {
+                    if (ib[nbx](i, j, k) == -1) {
+                        pa[nbx](i, j, k) = 1.5 * pn[nbx](i, j, k) -
+                                           0.5 * pnm1[nbx](i, j, k);
+                    }
+                });
+        } else {
+            // p^{n+1/2} = 0.5 (p^n + p^{n+1})
+            amrex::ParallelFor(
+                p(lev), amrex::IntVect(0),
+                [=] AMREX_GPU_DEVICE(int nbx, int i, int j, int k) {
+                    if (ib[nbx](i, j, k) == -1) {
+                        pa[nbx](i, j, k) =
+                            0.5 * (pn[nbx](i, j, k) + pa[nbx](i, j, k));
+                    }
+                });
+        }
+    }
+    amrex::Gpu::streamSynchronize();
+
+    const amrex::Real time_fillpatch =
+        m_incflo.sim().is_during_overset_advance()
+            ? m_incflo.sim().time().new_time()
+            : m_incflo.sim().time().current_time();
+    p.fillpatch(time_fillpatch);
 }
 
 int KynemaSGF::overset_update_interval()

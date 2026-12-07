@@ -53,6 +53,7 @@ def setup(args):
                     sys.exit(f"end time {args.end_time} is not a multiple of dt {dt}")
                 tag = "" if args.nonlin_solvers == "both" else f"_{args.nonlin_solvers}only"
                 tag += {"received": "", "first": "_pfrozen", "average": "_pavg"}[args.sgf_later_pressure]
+                tag += "_ptl" if args.pressure_time_levels else ""
                 series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
                 case = out / series / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
@@ -91,7 +92,8 @@ def setup(args):
                     + (rf"\n\1nonlinear_iteration_solvers: {args.nonlin_solvers}"
                        if args.nonlin_solvers != "both" else "")
                     + (rf"\n\1sgf_later_pass_pressure: {args.sgf_later_pressure}"
-                       if args.sgf_later_pressure != "received" else ""),
+                       if args.sgf_later_pressure != "received" else "")
+                    + (r"\n\1pressure_time_levels: true" if args.pressure_time_levels else ""),
                     "driver",
                 )
                 (case / "ctv.yaml").write_text(drv)
@@ -171,6 +173,8 @@ def main():
                    help="solvers that re-solve on outer iterations after the first (driver debug option)")
     s.add_argument("--sgf-later-pressure", choices=["received", "first", "average"], default="received",
                    help="fringe pressure SGF uses on outer iterations after the first (driver option)")
+    s.add_argument("--pressure-time-levels", action="store_true",
+                   help="time-consistent pressure exchange (driver option pressure_time_levels)")
     s.add_argument("--standalone", action="store_true",
                    help="SGF-only runs; --nonlin sets incflo.fixed_point_iterations")
     s.add_argument("--out", default="runs")

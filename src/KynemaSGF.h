@@ -2,6 +2,9 @@
 #include "SGFTiogaIface.h"
 #include "KynemaSolver.h"
 
+#include <memory>
+#include <vector>
+
 namespace TIOGA {
 class tioga;
 }
@@ -17,6 +20,16 @@ private:
     std::vector<std::string> m_node_vars;
     //! Current outer nonlinear iteration within the time step
     size_t m_inonlin{0};
+    //! Exchanges received so far in this time step
+    int m_exchanges_in_step{0};
+    //! Fringe pressure received at this step's and the previous step's
+    //! first exchange (UGF p^n and p^{n-1}); used with pressure_time_levels
+    std::vector<std::unique_ptr<amrex::MultiFab>> m_p_first;
+    std::vector<std::unique_ptr<amrex::MultiFab>> m_p_prev;
+    bool m_have_p_first{false};
+    bool m_have_p_prev{false};
+
+    void pressure_time_levels_update();
 
 public:
     //! Fringe pressure SGF uses on outer iterations after the first:
@@ -24,6 +37,10 @@ public:
     //! exchange of the step, or the average of the two
     enum class LaterPassPressure { Received, First, Average };
     static LaterPassPressure s_later_pass_pressure;
+
+    //! Give SGF its fringe pressure at n+1/2 on every exchange: from UGF's
+    //! p^n and p^{n-1} on the first pass, and p^n and p^{n+1} on later ones
+    static bool s_pressure_time_levels;
 
     static void
     initialize(MPI_Comm comm, const std::string& inpfile, std::ofstream& out);
