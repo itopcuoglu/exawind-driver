@@ -7,6 +7,9 @@
 #include "src/utilities/console_io.H"
 #include "AMReX.H"
 #include "AMReX_ParmParse.H"
+#include <cmath>
+#include <fstream>
+#include <iomanip>
 
 #include "tioga.h"
 
@@ -76,12 +79,17 @@ KynemaSGF::LaterPassPressure KynemaSGF::s_later_pass_pressure =
     KynemaSGF::LaterPassPressure::Received;
 
 bool KynemaSGF::s_pressure_time_levels = false;
+bool KynemaSGF::s_log_exchange = false;
 bool KynemaSGF::s_ptl_first_pass = true;
 
 void KynemaSGF::pre_advance_stage0(size_t inonlin)
 {
     m_inonlin = inonlin;
     if (inonlin < 1) m_exchanges_in_step = 0;
+    if (inonlin < 1) {
+        ++m_log_step;
+        m_log_pass = 0;
+    }
     if (inonlin < 1) {
         m_incflo.sim().time().new_timestep();
         m_incflo.regrid_and_update();
@@ -135,6 +143,7 @@ void KynemaSGF::update_solution()
 {
     if (s_pressure_time_levels) {
         m_tgiface.update_solution();
+        if (s_log_exchange) log_exchange_change();
         pressure_time_levels_update();
         return;
     }
@@ -142,6 +151,7 @@ void KynemaSGF::update_solution()
     if (s_later_pass_pressure == LaterPassPressure::Received ||
         m_inonlin < 1) {
         m_tgiface.update_solution();
+        if (s_log_exchange) log_exchange_change();
         return;
     }
 
@@ -156,6 +166,7 @@ void KynemaSGF::update_solution()
         ncomp, p.num_grow()[0], kynema_sgf::FieldLoc::NODE);
     kynema_sgf::field_ops::copy(*p_saved, p, 0, 0, ncomp, p.num_grow());
     m_tgiface.update_solution();
+        if (s_log_exchange) log_exchange_change();
     if (s_later_pass_pressure == LaterPassPressure::First) {
         kynema_sgf::field_ops::copy(p, *p_saved, 0, 0, ncomp, p.num_grow());
     } else {
@@ -163,6 +174,90 @@ void KynemaSGF::update_solution()
         kynema_sgf::field_ops::lincomb(
             p, 0.5, *p_saved, 0, 0.5, p, 0, 0, ncomp, p.num_grow());
     }
+}
+
+void KynemaSGF::log_exchange_change()
+{
+    // Called right after TIOGA writes received values into the fringe, before
+    // any time-level rule changes them. Compares them with the values received
+    // at the previous exchange: on pass 0 that is the last pass of the
+    // previous step (the step-to-step change), on later passes the previous
+    // pass of this step (the change per outer iteration).
+    auto& repo = m_incflo.repo();
+    const int nlevels = repo.num_active_levels();
+    struct Item
+    {
+        const char* name;
+        kynema_sgf::Field& fld;
+        const kynema_sgf::IntField& ib;
+        std::vector<std::unique_ptr<amrex::MultiFab>>& prev;
+    };
+    Item items[] = {
+        {"velocity", repo.get_field("velocity"),
+         repo.get_int_field("iblank_cell"), m_log_prev_vel},
+        {"pressure", repo.get_field("p"), repo.get_int_field("iblank_node"),
+         m_log_prev_p}};
+
+    std::ofstream out;
+    if (amrex::ParallelDescriptor::IOProcessor()) {
+        out.open("exchange_sgf.log", std::ios::app);
+        if (m_log_step == 0 && m_log_pass == 0) {
+            out << "# step pass field rms_change max_change n_fringe\n";
+        }
+        out << std::setprecision(6) << std::scientific;
+    }
+    for (auto& it : items) {
+        const int nc = it.fld.num_comp();
+        double ss = 0.0, mx = 0.0, cnt = 0.0;
+        for (int lev = 0; lev < nlevels; ++lev) {
+            const auto& cur = it.fld(lev);
+            const auto& period = repo.mesh().Geom(lev).periodicity();
+            if (m_have_log_prev) {
+                amrex::MultiFab d(cur.boxArray(), cur.DistributionMap(), nc, 0);
+                amrex::MultiFab m(cur.boxArray(), cur.DistributionMap(), 1, 0);
+                const auto& da = d.arrays();
+                const auto& ma = m.arrays();
+                const auto& ca = cur.const_arrays();
+                const auto& pa = it.prev[lev]->const_arrays();
+                const auto& iba = it.ib(lev).const_arrays();
+                amrex::ParallelFor(
+                    d, amrex::IntVect(0),
+                    [=] AMREX_GPU_DEVICE(int nbx, int i, int j, int k) {
+                        const bool f = (iba[nbx](i, j, k) == -1);
+                        ma[nbx](i, j, k) = f ? 1.0 : 0.0;
+                        for (int n = 0; n < nc; ++n) {
+                            da[nbx](i, j, k, n) =
+                                f ? (ca[nbx](i, j, k, n) - pa[nbx](i, j, k, n))
+                                  : 0.0;
+                        }
+                    });
+                amrex::Gpu::streamSynchronize();
+                const double c = m.norm2(0, period);
+                cnt += c * c;
+                for (int n = 0; n < nc; ++n) {
+                    const double v = d.norm2(n, period);
+                    ss += v * v;
+                    mx = std::max(mx, d.norm0(n));
+                }
+            }
+        }
+        if (m_have_log_prev && out.is_open()) {
+            const double rms = cnt > 0.0 ? std::sqrt(ss / (cnt * nc)) : 0.0;
+            out << m_log_step << " " << m_log_pass << " " << it.name << " "
+                << rms << " " << mx << " " << static_cast<long>(cnt) << "\n";
+        }
+        it.prev.resize(nlevels);
+        for (int lev = 0; lev < nlevels; ++lev) {
+            const auto& cur = it.fld(lev);
+            if (!it.prev[lev]) {
+                it.prev[lev] = std::make_unique<amrex::MultiFab>(
+                    cur.boxArray(), cur.DistributionMap(), nc, 0);
+            }
+            amrex::MultiFab::Copy(*it.prev[lev], cur, 0, 0, nc, 0);
+        }
+    }
+    m_have_log_prev = true;
+    ++m_log_pass;
 }
 
 void KynemaSGF::pressure_time_levels_update()

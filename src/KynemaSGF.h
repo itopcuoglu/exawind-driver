@@ -22,6 +22,11 @@ private:
     size_t m_inonlin{0};
     //! Exchanges received so far in this time step
     int m_exchanges_in_step{0};
+    int m_log_step{0};
+    int m_log_pass{0};
+    bool m_have_log_prev{false};
+    std::vector<std::unique_ptr<amrex::MultiFab>> m_log_prev_vel, m_log_prev_p;
+    void log_exchange_change();
     //! Fringe pressure received at this step's and the previous step's
     //! first exchange (UGF p^n and p^{n-1}); used with pressure_time_levels
     std::vector<std::unique_ptr<amrex::MultiFab>> m_p_first;
@@ -41,6 +46,9 @@ public:
     //! Give SGF its fringe pressure at n+1/2 on every exchange: from UGF's
     //! p^n and p^{n-1} on the first pass, and p^n and p^{n+1} on later ones
     static bool s_pressure_time_levels;
+    //! Log, per exchange, the RMS and max change of the values received at
+    //! fringe points (exchange_sgf.log)
+    static bool s_log_exchange;
     //! With pressure_time_levels: apply the first-pass rule (1.5 p^n -
     //! 0.5 p^{n-1}); if false, the first pass keeps the received p^n
     static bool s_ptl_first_pass;

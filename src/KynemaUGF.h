@@ -25,6 +25,11 @@ private:
     int m_id;
     //! Exchanges received so far in this time step
     int m_exchanges_in_step{0};
+    int m_log_step{0};
+    int m_log_pass{0};
+    bool m_have_log_prev{false};
+    std::vector<double> m_log_prev_vel, m_log_prev_p;
+    void log_exchange_change();
     //! Pressure received at this step's and the previous step's first
     //! exchange (SGF p^{n-1/2} and p^{n-3/2}), one entry per node in bucket
     //! order; used with pressure_time_levels
@@ -40,6 +45,9 @@ public:
     //! from SGF's p^{n-1/2} and p^{n-3/2} on the first pass and from
     //! p^{n-1/2} and p^{n+1/2} on later ones
     static bool s_pressure_time_levels;
+    //! Log, per exchange, the RMS and max change of the values received at
+    //! fringe nodes (exchange_ugf.log)
+    static bool s_log_exchange;
     //! With pressure_time_levels, the first-pass rule: extrapolate to n+1
     //! (2.5 p^{n-1/2} - 1.5 p^{n-3/2}), gentle (1.5 p^{n-1/2} - 0.5
     //! p^{n-3/2}, centred at n), or none (keep the received p^{n-1/2})

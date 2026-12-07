@@ -9,6 +9,10 @@
 #include "stk_mesh/base/Field.hpp"
 #include "stk_mesh/base/MetaData.hpp"
 #include "stk_mesh/base/Selector.hpp"
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
 
 #include "Kokkos_Core.hpp"
 #include "tioga.h"
@@ -89,12 +93,17 @@ void KynemaUGF::prepare_solver_epilog()
 }
 
 bool KynemaUGF::s_pressure_time_levels = false;
+bool KynemaUGF::s_log_exchange = false;
 KynemaUGF::FirstPass KynemaUGF::s_ptl_first_pass =
     KynemaUGF::FirstPass::Extrapolate;
 
 void KynemaUGF::pre_advance_stage0(size_t inonlin)
 {
     if (inonlin < 1) m_exchanges_in_step = 0;
+    if (inonlin < 1) {
+        ++m_log_step;
+        m_log_pass = 0;
+    }
     m_sim.timeIntegrator_->prepare_time_step(inonlin);
 }
 
@@ -162,7 +171,95 @@ void KynemaUGF::register_solution()
 void KynemaUGF::update_solution()
 {
     m_sim.timeIntegrator_->overset_->update_solution();
+    if (s_log_exchange) log_exchange_change();
     if (s_pressure_time_levels) pressure_time_levels_update();
+}
+
+void KynemaUGF::log_exchange_change()
+{
+    // See KynemaSGF::log_exchange_change. Locally owned fringe nodes only, so
+    // shared nodes count once.
+    const auto& realms = m_sim.timeIntegrator_->realmVec_;
+    if (realms.size() != 1u) {
+        throw std::runtime_error(
+            "log_exchange_changes supports one UGF realm per solver");
+    }
+    auto* realm = realms.at(0);
+    auto& meta = realm->meta_data();
+    auto& bulk = realm->bulk_data();
+    const auto* iblank = meta.get_field<int>(stk::topology::NODE_RANK, "iblank");
+    struct Item
+    {
+        const char* name;
+        stk::mesh::Field<double>* fld;
+        std::vector<double>& prev;
+    };
+    Item items[] = {
+        {"velocity",
+         meta.get_field<double>(stk::topology::NODE_RANK, "velocity"),
+         m_log_prev_vel},
+        {"pressure",
+         meta.get_field<double>(stk::topology::NODE_RANK, "pressure"),
+         m_log_prev_p}};
+
+    int rank = 0;
+    MPI_Comm_rank(m_comm, &rank);
+    std::ofstream out;
+    if (rank == 0) {
+        out.open("exchange_ugf.log", std::ios::app);
+        if (m_log_step == 0 && m_log_pass == 0) {
+            out << "# step pass field rms_change max_change n_fringe\n";
+        }
+        out << std::setprecision(6) << std::scientific;
+    }
+    for (auto& it : items) {
+        if (it.fld == nullptr || iblank == nullptr) {
+            throw std::runtime_error("log_exchange_changes: missing UGF field");
+        }
+        const stk::mesh::Selector sel =
+            meta.locally_owned_part() & stk::mesh::selectField(*it.fld);
+        const auto& bkts = bulk.get_buckets(stk::topology::NODE_RANK, sel);
+        std::vector<double> cur;
+        double loc[2] = {0.0, 0.0}; // sum of squares, fringe count
+        double lmax = 0.0;
+        int nc = 1;
+        size_t idx = 0;
+        for (auto* b : bkts) {
+            nc = static_cast<int>(stk::mesh::field_scalars_per_entity(*it.fld, *b));
+            const double* d = stk::mesh::field_data(*it.fld, *b);
+            const int* ib = stk::mesh::field_data(*iblank, *b);
+            for (size_t in = 0; in < b->size(); ++in) {
+                for (int n = 0; n < nc; ++n, ++idx) {
+                    const double v = d[in * nc + n];
+                    cur.push_back(v);
+                    if (ib[in] != -1 || !m_have_log_prev) continue;
+                    const double dv = v - it.prev.at(idx);
+                    loc[0] += dv * dv;
+                    lmax = std::max(lmax, std::abs(dv));
+                }
+                if (ib[in] == -1) loc[1] += 1.0;
+            }
+        }
+        if (m_have_log_prev) {
+            if (cur.size() != it.prev.size()) {
+                throw std::runtime_error(
+                    "log_exchange_changes: UGF node count changed");
+            }
+            double glob[2], gmax;
+            MPI_Allreduce(loc, glob, 2, MPI_DOUBLE, MPI_SUM, m_comm);
+            MPI_Allreduce(&lmax, &gmax, 1, MPI_DOUBLE, MPI_MAX, m_comm);
+            if (out.is_open()) {
+                const double rms =
+                    glob[1] > 0.0 ? std::sqrt(glob[0] / (glob[1] * nc)) : 0.0;
+                out << m_log_step << " " << m_log_pass << " " << it.name << " "
+                    << rms << " " << gmax << " " << static_cast<long>(glob[1])
+                    << "\n";
+            }
+        }
+        it.prev.swap(cur);
+    }
+    m_have_log_prev = true;
+    ++m_log_pass;
 }
 
 void KynemaUGF::pressure_time_levels_update()

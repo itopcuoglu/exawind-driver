@@ -58,6 +58,7 @@ def setup(args):
                     if (args.ptl_sgf_first, args.ptl_ugf_first) != ("on", "extrapolate"):
                         tag += f"_s{args.ptl_sgf_first}_u{args.ptl_ugf_first}"
                 tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
+                tag += "_log" if args.log_exchange else ""
                 series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
                 case = out / series / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
@@ -100,6 +101,7 @@ def setup(args):
                     + (rf"\n\1sgf_later_pass_pressure: {args.sgf_later_pressure}"
                        if args.sgf_later_pressure != "received" else "")
                     + (r"\n\1pressure_time_levels: true" if args.pressure_time_levels else "")
+                    + (r"\n\1log_exchange_changes: true" if args.log_exchange else "")
                     + (r"\n\1ptl_sgf_first_pass: false"
                        if args.pressure_time_levels and args.ptl_sgf_first == "off" else "")
                     + (rf"\n\1ptl_ugf_first_pass: {args.ptl_ugf_first}"
@@ -191,6 +193,8 @@ def main():
                    help="with --pressure-time-levels: UGF first-pass rule")
     s.add_argument("--sgf-keep-fringe", type=int, choices=[0, 1, 2], default=0,
                    help="SGF incflo.overset_keep_fringe_velocity (1: after predictor RHS, 2: also after projection)")
+    s.add_argument("--log-exchange", action="store_true",
+                   help="log per-exchange fringe-value changes (exchange_sgf.log, exchange_ugf.log)")
     s.add_argument("--standalone", action="store_true",
                    help="SGF-only runs; --nonlin sets incflo.fixed_point_iterations")
     s.add_argument("--out", default="runs")

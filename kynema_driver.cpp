@@ -251,6 +251,11 @@ int main(int argc, char** argv)
                 "average, got: " + which);
         }
     }
+    if (node["log_exchange_changes"] &&
+        node["log_exchange_changes"].as<bool>()) {
+        driver::KynemaSGF::s_log_exchange = true;
+        driver::KynemaUGF::s_log_exchange = true;
+    }
     if (node["nonlinear_iteration_solvers"]) {
         sim.set_nonlinear_iteration_solvers(
             node["nonlinear_iteration_solvers"].as<std::string>());
