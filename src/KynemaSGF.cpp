@@ -202,13 +202,14 @@ void KynemaSGF::log_exchange_change()
     if (amrex::ParallelDescriptor::IOProcessor()) {
         out.open("exchange_sgf.log", std::ios::app);
         if (m_log_step == 0 && m_log_pass == 0) {
-            out << "# step pass field rms_change max_change n_fringe\n";
+            out << "# step pass field rms_change max_change n_fringe "
+                   "mean_change\n";
         }
         out << std::setprecision(6) << std::scientific;
     }
     for (auto& it : items) {
         const int nc = it.fld.num_comp();
-        double ss = 0.0, mx = 0.0, cnt = 0.0;
+        double ss = 0.0, mx = 0.0, cnt = 0.0, sm = 0.0;
         for (int lev = 0; lev < nlevels; ++lev) {
             const auto& cur = it.fld(lev);
             const auto& period = repo.mesh().Geom(lev).periodicity();
@@ -237,14 +238,19 @@ void KynemaSGF::log_exchange_change()
                 for (int n = 0; n < nc; ++n) {
                     const double v = d.norm2(n, period);
                     ss += v * v;
+                    sm += d.sum_unique(n, false, period);
                     mx = std::max(mx, d.norm0(n));
                 }
             }
         }
         if (m_have_log_prev && out.is_open()) {
             const double rms = cnt > 0.0 ? std::sqrt(ss / (cnt * nc)) : 0.0;
+            // Signed mean over fringe points and components: rms^2 - mean^2
+            // is the part of the change that is not a uniform shift.
+            const double mean = cnt > 0.0 ? sm / (cnt * nc) : 0.0;
             out << m_log_step << " " << m_log_pass << " " << it.name << " "
-                << rms << " " << mx << " " << static_cast<long>(cnt) << "\n";
+                << rms << " " << mx << " " << static_cast<long>(cnt) << " "
+                << mean << "\n";
         }
         it.prev.resize(nlevels);
         for (int lev = 0; lev < nlevels; ++lev) {

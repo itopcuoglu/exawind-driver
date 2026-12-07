@@ -208,7 +208,8 @@ void KynemaUGF::log_exchange_change()
     if (rank == 0) {
         out.open("exchange_ugf.log", std::ios::app);
         if (m_log_step == 0 && m_log_pass == 0) {
-            out << "# step pass field rms_change max_change n_fringe\n";
+            out << "# step pass field rms_change max_change n_fringe "
+                   "mean_change\n";
         }
         out << std::setprecision(6) << std::scientific;
     }
@@ -220,7 +221,7 @@ void KynemaUGF::log_exchange_change()
             meta.locally_owned_part() & stk::mesh::selectField(*it.fld);
         const auto& bkts = bulk.get_buckets(stk::topology::NODE_RANK, sel);
         std::vector<double> cur;
-        double loc[2] = {0.0, 0.0}; // sum of squares, fringe count
+        double loc[3] = {0.0, 0.0, 0.0}; // sum of squares, fringe count, sum
         double lmax = 0.0;
         int nc = 1;
         size_t idx = 0;
@@ -235,6 +236,7 @@ void KynemaUGF::log_exchange_change()
                     if (ib[in] != -1 || !m_have_log_prev) continue;
                     const double dv = v - it.prev.at(idx);
                     loc[0] += dv * dv;
+                    loc[2] += dv;
                     lmax = std::max(lmax, std::abs(dv));
                 }
                 if (ib[in] == -1) loc[1] += 1.0;
@@ -245,15 +247,17 @@ void KynemaUGF::log_exchange_change()
                 throw std::runtime_error(
                     "log_exchange_changes: UGF node count changed");
             }
-            double glob[2], gmax;
-            MPI_Allreduce(loc, glob, 2, MPI_DOUBLE, MPI_SUM, m_comm);
+            double glob[3], gmax;
+            MPI_Allreduce(loc, glob, 3, MPI_DOUBLE, MPI_SUM, m_comm);
             MPI_Allreduce(&lmax, &gmax, 1, MPI_DOUBLE, MPI_MAX, m_comm);
             if (out.is_open()) {
                 const double rms =
                     glob[1] > 0.0 ? std::sqrt(glob[0] / (glob[1] * nc)) : 0.0;
+                const double mean =
+                    glob[1] > 0.0 ? glob[2] / (glob[1] * nc) : 0.0;
                 out << m_log_step << " " << m_log_pass << " " << it.name << " "
                     << rms << " " << gmax << " " << static_cast<long>(glob[1])
-                    << "\n";
+                    << " " << mean << "\n";
             }
         }
         it.prev.swap(cur);
