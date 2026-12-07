@@ -200,11 +200,23 @@ int main(int argc, char** argv)
     sim.set_holemap_alg(holemap_alg);
     // Debugging aid: which solvers re-solve on outer nonlinear iterations
     // after the first (both, sgf or ugf)
-    // Debugging aid: SGF keeps its pressure through exchanges on outer
-    // iterations after the first
-    if (node["sgf_freeze_pressure_after_first_exchange"]) {
-        driver::KynemaSGF::s_freeze_pressure_after_first_exchange =
-            node["sgf_freeze_pressure_after_first_exchange"].as<bool>();
+    // Fringe pressure SGF uses on outer iterations after the first:
+    // received (default), first (kept from the step's first exchange) or
+    // average (of the two, time-centred)
+    if (node["sgf_later_pass_pressure"]) {
+        const auto which = node["sgf_later_pass_pressure"].as<std::string>();
+        using LPP = driver::KynemaSGF::LaterPassPressure;
+        if (which == "received") {
+            driver::KynemaSGF::s_later_pass_pressure = LPP::Received;
+        } else if (which == "first") {
+            driver::KynemaSGF::s_later_pass_pressure = LPP::First;
+        } else if (which == "average") {
+            driver::KynemaSGF::s_later_pass_pressure = LPP::Average;
+        } else {
+            throw std::runtime_error(
+                "sgf_later_pass_pressure must be received, first or "
+                "average, got: " + which);
+        }
     }
     if (node["nonlinear_iteration_solvers"]) {
         sim.set_nonlinear_iteration_solvers(

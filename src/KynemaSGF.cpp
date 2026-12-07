@@ -72,7 +72,8 @@ void KynemaSGF::prepare_solver_epilog()
     m_incflo.prepare_for_time_integration();
 }
 
-bool KynemaSGF::s_freeze_pressure_after_first_exchange = false;
+KynemaSGF::LaterPassPressure KynemaSGF::s_later_pass_pressure =
+    KynemaSGF::LaterPassPressure::Received;
 
 void KynemaSGF::pre_advance_stage0(size_t inonlin)
 {
@@ -128,20 +129,30 @@ void KynemaSGF::register_solution()
 
 void KynemaSGF::update_solution()
 {
-    if (!(s_freeze_pressure_after_first_exchange && m_inonlin > 0)) {
+    if (s_later_pass_pressure == LaterPassPressure::Received ||
+        m_inonlin < 1) {
         m_tgiface.update_solution();
         return;
     }
 
-    // Keep SGF's pressure, including the fringe values set by the first
-    // exchange of this time step; other fields are updated as usual
+    // Before this exchange, SGF's fringe pressure holds the value from the
+    // step's first exchange (UGF p^n; masked nodes are not changed by the
+    // projection), and the exchange brings UGF's latest p^{n+1}. Non-fringe
+    // values are the same before and after, so combining whole fields only
+    // changes the fringe.
     auto& p = m_incflo.repo().get_field("p");
     const int ncomp = p.num_comp();
     auto p_saved = m_incflo.repo().create_scratch_field(
         ncomp, p.num_grow()[0], kynema_sgf::FieldLoc::NODE);
     kynema_sgf::field_ops::copy(*p_saved, p, 0, 0, ncomp, p.num_grow());
     m_tgiface.update_solution();
-    kynema_sgf::field_ops::copy(p, *p_saved, 0, 0, ncomp, p.num_grow());
+    if (s_later_pass_pressure == LaterPassPressure::First) {
+        kynema_sgf::field_ops::copy(p, *p_saved, 0, 0, ncomp, p.num_grow());
+    } else {
+        // Time-centred fringe pressure, 0.5 (p^n + p^{n+1})
+        kynema_sgf::field_ops::lincomb(
+            p, 0.5, *p_saved, 0, 0.5, p, 0, 0, ncomp, p.num_grow());
+    }
 }
 
 int KynemaSGF::overset_update_interval()

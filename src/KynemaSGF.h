@@ -19,10 +19,11 @@ private:
     size_t m_inonlin{0};
 
 public:
-    //! Debugging aid: on outer iterations after the first, keep SGF's
-    //! pressure through the overset exchange instead of taking the
-    //! interpolated pressure from the other solvers
-    static bool s_freeze_pressure_after_first_exchange;
+    //! Fringe pressure SGF uses on outer iterations after the first:
+    //! received from the other solvers (default), kept from the first
+    //! exchange of the step, or the average of the two
+    enum class LaterPassPressure { Received, First, Average };
+    static LaterPassPressure s_later_pass_pressure;
 
     static void
     initialize(MPI_Comm comm, const std::string& inpfile, std::ofstream& out);

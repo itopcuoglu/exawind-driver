@@ -52,7 +52,7 @@ def setup(args):
                 if abs(nsteps * dt - args.end_time) > 1e-12:
                     sys.exit(f"end time {args.end_time} is not a multiple of dt {dt}")
                 tag = "" if args.nonlin_solvers == "both" else f"_{args.nonlin_solvers}only"
-                tag += "_pfrozen" if args.freeze_sgf_pressure else ""
+                tag += {"received": "", "first": "_pfrozen", "average": "_pavg"}[args.sgf_later_pressure]
                 series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
                 case = out / series / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
@@ -90,8 +90,8 @@ def setup(args):
                     rf"\1additional_picard_iterations: {pic}\n\1nonlinear_iterations: {nl}"
                     + (rf"\n\1nonlinear_iteration_solvers: {args.nonlin_solvers}"
                        if args.nonlin_solvers != "both" else "")
-                    + (r"\n\1sgf_freeze_pressure_after_first_exchange: true"
-                       if args.freeze_sgf_pressure else ""),
+                    + (rf"\n\1sgf_later_pass_pressure: {args.sgf_later_pressure}"
+                       if args.sgf_later_pressure != "received" else ""),
                     "driver",
                 )
                 (case / "ctv.yaml").write_text(drv)
@@ -169,8 +169,8 @@ def main():
     s.add_argument("--picard", type=int, nargs="+", default=[0])
     s.add_argument("--nonlin-solvers", choices=["both", "sgf", "ugf"], default="both",
                    help="solvers that re-solve on outer iterations after the first (driver debug option)")
-    s.add_argument("--freeze-sgf-pressure", action="store_true",
-                   help="SGF keeps its pressure through exchanges after the first in each step (driver debug option)")
+    s.add_argument("--sgf-later-pressure", choices=["received", "first", "average"], default="received",
+                   help="fringe pressure SGF uses on outer iterations after the first (driver option)")
     s.add_argument("--standalone", action="store_true",
                    help="SGF-only runs; --nonlin sets incflo.fixed_point_iterations")
     s.add_argument("--out", default="runs")
