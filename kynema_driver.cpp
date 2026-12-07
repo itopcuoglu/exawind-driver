@@ -261,10 +261,21 @@ int main(int argc, char** argv)
         const auto which = node["exchange_relaxation"].as<std::string>();
         if (which == "aitken") {
             driver::exchange_relaxation::aitken = true;
+        } else if (which == "fixed") {
+            driver::exchange_relaxation::fixed = true;
         } else if (which != "none") {
             throw std::runtime_error(
-                "exchange_relaxation must be none or aitken, got: " + which);
+                "exchange_relaxation must be none, aitken or fixed, got: " +
+                which);
         }
+    }
+    if (node["exchange_relaxation_omega_velocity"]) {
+        driver::exchange_relaxation::omega_velocity =
+            node["exchange_relaxation_omega_velocity"].as<double>();
+    }
+    if (node["exchange_relaxation_omega_pressure"]) {
+        driver::exchange_relaxation::omega_pressure =
+            node["exchange_relaxation_omega_pressure"].as<double>();
     }
     if (node["exchange_relaxation_omega_min"]) {
         driver::exchange_relaxation::omega_min =

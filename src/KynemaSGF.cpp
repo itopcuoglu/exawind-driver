@@ -144,7 +144,7 @@ void KynemaSGF::update_solution()
 {
     if (s_pressure_time_levels) {
         m_tgiface.update_solution();
-        if (s_log_exchange || exchange_relaxation::aitken) log_exchange_change();
+        if (s_log_exchange || exchange_relaxation::active()) log_exchange_change();
         pressure_time_levels_update();
         return;
     }
@@ -152,7 +152,7 @@ void KynemaSGF::update_solution()
     if (s_later_pass_pressure == LaterPassPressure::Received ||
         m_inonlin < 1) {
         m_tgiface.update_solution();
-        if (s_log_exchange || exchange_relaxation::aitken) log_exchange_change();
+        if (s_log_exchange || exchange_relaxation::active()) log_exchange_change();
         return;
     }
 
@@ -167,7 +167,7 @@ void KynemaSGF::update_solution()
         ncomp, p.num_grow()[0], kynema_sgf::FieldLoc::NODE);
     kynema_sgf::field_ops::copy(*p_saved, p, 0, 0, ncomp, p.num_grow());
     m_tgiface.update_solution();
-        if (s_log_exchange || exchange_relaxation::aitken) log_exchange_change();
+        if (s_log_exchange || exchange_relaxation::active()) log_exchange_change();
     if (s_later_pass_pressure == LaterPassPressure::First) {
         kynema_sgf::field_ops::copy(p, *p_saved, 0, 0, ncomp, p.num_grow());
     } else {
@@ -266,12 +266,16 @@ void KynemaSGF::log_exchange_change()
             }
         }
 
-        // Relax from the step's third exchange on (pass >= 2); omega = 1
-        // before, which seeds the Aitken recursion.
+        // Aitken relaxes from the step's third exchange on (pass >= 2), with
+        // omega = 1 before seeding the recursion; fixed relaxation from the
+        // second (pass >= 1).
         double omega = 1.0;
         if (er::aitken && m_have_log_prev && m_log_pass >= 2 &&
             it.st.have_res) {
             omega = er::aitken_omega(it.st.omega, rr, rp, it.st.rr);
+        } else if (er::fixed && m_have_log_prev && m_log_pass >= 1) {
+            omega = (std::string(it.name) == "pressure") ? er::omega_pressure
+                                                         : er::omega_velocity;
         }
         if (m_have_log_prev && omega != 1.0) {
             for (int lev = 0; lev < nlevels; ++lev) {

@@ -172,7 +172,7 @@ void KynemaUGF::register_solution()
 void KynemaUGF::update_solution()
 {
     m_sim.timeIntegrator_->overset_->update_solution();
-    if (s_log_exchange || exchange_relaxation::aitken) log_exchange_change();
+    if (s_log_exchange || exchange_relaxation::active()) log_exchange_change();
     if (s_pressure_time_levels) pressure_time_levels_update();
 }
 
@@ -264,9 +264,14 @@ void KynemaUGF::log_exchange_change()
             MPI_Allreduce(loc, glob, 5, MPI_DOUBLE, MPI_SUM, m_comm);
             MPI_Allreduce(&lmax, &gmax, 1, MPI_DOUBLE, MPI_MAX, m_comm);
 
-            // Relax from the step's third exchange on (pass >= 2)
+            // Aitken from the step's third exchange on (pass >= 2), fixed
+            // relaxation from the second (pass >= 1)
             if (er::aitken && m_log_pass >= 2 && it.st.have_res) {
                 omega = er::aitken_omega(it.st.omega, glob[3], glob[4], it.st.rr);
+            } else if (er::fixed && m_log_pass >= 1) {
+                omega = (std::string(it.name) == "pressure")
+                            ? er::omega_pressure
+                            : er::omega_velocity;
             }
             if (omega != 1.0) {
                 size_t k = 0;
