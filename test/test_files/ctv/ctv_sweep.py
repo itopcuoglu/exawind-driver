@@ -9,6 +9,10 @@ coupling can be measured on its own.
   setup:   write one run directory per (nonlinear_its, picard_its, dt) case
   collect: read the error logs at the final time and print observed orders
 
+With --standalone, setup writes SGF-only runs (no UGF, no TIOGA) on the same
+mesh, with incflo.fixed_point_iterations taken from --nonlin. Run those with
+the kynema_sgf binary on ctv-sgf.inp.
+
 Example:
   ./ctv_sweep.py setup --mesh 1 --levels 3 --nonlin 1 2 4 --picard 0 --out runs
   (run every runs/*/ctv.yaml with kynema_driver from inside its directory)
@@ -48,7 +52,8 @@ def setup(args):
                 if abs(nsteps * dt - args.end_time) > 1e-12:
                     sys.exit(f"end time {args.end_time} is not a multiple of dt {dt}")
                 tag = "" if args.nonlin_solvers == "both" else f"_{args.nonlin_solvers}only"
-                case = out / f"m{mesh}_nl{nl}_pic{pic}{tag}" / f"dt{k}"
+                series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
+                case = out / series / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
 
                 sgf = sgf_tmpl
@@ -56,6 +61,13 @@ def setup(args):
                 sgf = sub(sgf, r"^time\.plot_interval\s*=.*$", f"time.plot_interval = {nsteps}", "sgf")
                 sgf = sub(sgf, r"^amr\.n_cell\s*=.*$", f"amr.n_cell = {NCELL[mesh]}", "sgf")
                 sgf = sub(sgf, r'^CTV\.error_log_file\s*=.*$', 'CTV.error_log_file = "ctv_sgf.log"', "sgf")
+                if args.standalone:
+                    sgf = sub(sgf, r"^time\.stop_time\s*=.*$", f"time.stop_time = {args.end_time!r}", "sgf")
+                    sgf = sub(sgf, r"^time\.max_step\s*=.*$", f"time.max_step = {nsteps}", "sgf")
+                    sgf += f"incflo.fixed_point_iterations = {nl}\n"
+                    (case / "ctv-sgf.inp").write_text(sgf)
+                    print(case.relative_to(out), f"dt={dt!r} steps={nsteps}")
+                    continue
                 (case / "ctv-sgf.inp").write_text(sgf)
 
                 ugf = ugf_tmpl
@@ -113,8 +125,9 @@ def collect(args):
             try:
                 t, s = last_sgf(c / "ctv_sgf.log")
                 row.update({f"sgf_{k}": v for k, v in s.items()})
-                _, u = last_ugf(c / "ctv_ugf.dat")
-                row.update({f"ugf_{k}": v for k, v in u.items()})
+                if (c / "ctv.yaml").exists():
+                    _, u = last_ugf(c / "ctv_ugf.dat")
+                    row.update({f"ugf_{k}": v for k, v in u.items()})
             except (FileNotFoundError, IndexError):
                 print(f"  {c.name}: missing or incomplete output")
                 prev = None
@@ -152,6 +165,8 @@ def main():
     s.add_argument("--picard", type=int, nargs="+", default=[0])
     s.add_argument("--nonlin-solvers", choices=["both", "sgf", "ugf"], default="both",
                    help="solvers that re-solve on outer iterations after the first (driver debug option)")
+    s.add_argument("--standalone", action="store_true",
+                   help="SGF-only runs; --nonlin sets incflo.fixed_point_iterations")
     s.add_argument("--out", default="runs")
     c = sp.add_parser("collect")
     c.add_argument("--out", default="runs")
