@@ -21,6 +21,11 @@ WALLTIME=${WALLTIME:-01:00:00}
 NRANKS=${NRANKS:-128}
 SGF_RANKS=${SGF_RANKS:-96}
 UGF_RANKS=${UGF_RANKS:-32}
+# Input file names, for other cases (e.g. the cylinder: cylinder.yaml and
+# cylinder-sgf.inp) and the job-name prefix
+DRIVER_INPUT=${DRIVER_INPUT:-ctv.yaml}
+SGF_INPUT=${SGF_INPUT:-ctv-sgf.inp}
+NAME_PREFIX=${NAME_PREFIX:-ctv}
 
 if [[ $# -lt 2 ]]; then
   sed -n '2,13p' "$0"; exit 1
@@ -32,11 +37,11 @@ BIN=$(readlink -f "$1"); shift
 for root in "$@"; do
   while IFS= read -r inp; do
     dir=$(dirname "$(readlink -f "$inp")")
-    name=ctv_$(basename "$(dirname "$dir")")_$(basename "$dir")
-    if [[ -f "$dir/ctv.yaml" ]]; then
-      run="mpiexec -n $NRANKS -ppn $NRANKS --cpu-bind core '$BIN' --sgf $SGF_RANKS --ugf $UGF_RANKS ctv.yaml"
+    name=${NAME_PREFIX}_$(basename "$(dirname "$dir")")_$(basename "$dir")
+    if [[ -f "$dir/$DRIVER_INPUT" ]]; then
+      run="mpiexec -n $NRANKS -ppn $NRANKS --cpu-bind core '$BIN' --sgf $SGF_RANKS --ugf $UGF_RANKS $DRIVER_INPUT"
     else
-      run="mpiexec -n $SGF_RANKS -ppn $SGF_RANKS --cpu-bind core '$BIN' ctv-sgf.inp"
+      run="mpiexec -n $SGF_RANKS -ppn $SGF_RANKS --cpu-bind core '$BIN' $SGF_INPUT"
     fi
     cmd=(qsub -A "$ACCOUNT" -q "$QUEUE" -l "job_priority=$PRIORITY"
          -l "select=1:ncpus=128:mpiprocs=$NRANKS" -l "walltime=$WALLTIME"
@@ -47,5 +52,5 @@ for root in "$@"; do
     else
       echo "$name: $("${cmd[@]}")"
     fi
-  done < <(find "$root" -name ctv-sgf.inp | sort)
+  done < <(find "$root" -name "$SGF_INPUT" | sort)
 done

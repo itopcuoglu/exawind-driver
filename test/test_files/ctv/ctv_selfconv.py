@@ -66,8 +66,11 @@ def read_plotfile(plt):
     return out, dx[0] * dx[1] * dx[2]
 
 
-def sgf_fields(case):
-    plts = sorted(glob.glob(os.path.join(case, "plt*_*")))
+def sgf_fields(case, plt_glob="plt*"):
+    plts = sorted(
+        p for p in glob.glob(os.path.join(case, plt_glob))
+        if os.path.isfile(os.path.join(p, "Header"))
+    )
     if not plts:
         return None
     d, _ = read_plotfile(plts[-1])
@@ -81,13 +84,12 @@ def sgf_fields(case):
     }, None
 
 
-def ugf_fields(case):
+def ugf_fields(case, exo_glob="out/*.e.*"):
     import netCDF4
 
-    files = sorted(glob.glob(os.path.join(case, "out", "ctv.e.*")))
+    files = sorted(glob.glob(os.path.join(case, exo_glob)))
     if not files:
         return None
-    ids, vals, vols = [], {k: [] for k in ("u", "v", "dpdx", "p", "ib")}, []
     want = {
         "u": "velocity_x",
         "v": "velocity_y",
@@ -96,6 +98,7 @@ def ugf_fields(case):
         "ib": "iblank",
         "vol": "dual_nodal_volume",
     }
+    ids, vals = [], {}
     for fn in files:
         with netCDF4.Dataset(fn) as nc:
             names = [
@@ -104,20 +107,19 @@ def ugf_fields(case):
                 .filled(b"")
                 .astype("S1")
             ]
-            idx = {k: names.index(v) + 1 for k, v in want.items()}
-            nmap = nc.variables["node_num_map"][:]
-            ids.append(np.asarray(nmap))
-            for k in vals:
-                vals[k].append(
-                    np.asarray(nc.variables[f"vals_nod_var{idx[k]}"][-1, :])
+            ids.append(np.asarray(nc.variables["node_num_map"][:]))
+            for k, v in want.items():
+                if v not in names:
+                    continue  # optional output (dpdx)
+                vals.setdefault(k, []).append(
+                    np.asarray(
+                        nc.variables[f"vals_nod_var{names.index(v) + 1}"][-1, :]
+                    )
                 )
-            vols.append(
-                np.asarray(nc.variables[f"vals_nod_var{idx['vol']}"][-1, :])
-            )
     gid = np.concatenate(ids)
     gid, first = np.unique(gid, return_index=True)  # shared nodes once
     fields = {k: np.concatenate(v)[first] for k, v in vals.items()}
-    vol = np.concatenate(vols)[first]
+    vol = fields.pop("vol")
     mask = fields.pop("ib") == 1
     return {k: v[mask] for k, v in fields.items()}, vol[mask]
 
