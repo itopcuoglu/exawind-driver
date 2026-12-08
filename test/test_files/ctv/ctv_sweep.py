@@ -60,7 +60,6 @@ def setup(args):
                 tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
                 tag += "_pm" if args.sgf_pin_pressure_mean else ""
                 tag += {"none": "", "both": "_xv", "ugf": "_xvu", "sgf": "_xvs"}[args.extrap_vel]
-                tag += f"_ait{args.omega_max:g}" if args.relax == "aitken" else ""
                 if args.relax == "fixed":
                     tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
                 tag += "_log" if args.log_exchange else ""
@@ -114,8 +113,6 @@ def setup(args):
                     + (r"\n\1log_exchange_changes: true" if args.log_exchange else "")
                     + (r"\n\1log_fringe_divergence: true" if args.log_div else "")
                     + (r"\n\1ugf_extrapolate_fringe_velocity: true" if args.extrap_vel in ("both", "ugf") else "")
-                    + (rf"\n\1exchange_relaxation: aitken\n\1exchange_relaxation_omega_max: {args.omega_max:g}"
-                       if args.relax == "aitken" else "")
                     + (rf"\n\1exchange_relaxation: fixed\n\1exchange_relaxation_omega_pressure: {args.omega_p:g}"
                        rf"\n\1exchange_relaxation_omega_velocity: {args.omega_u:g}"
                        if args.relax == "fixed" else "")
@@ -222,10 +219,8 @@ def main():
                    choices=["none", "both", "ugf", "sgf"],
                    help="first pass: fringe velocity 2 u^n - u^{n-1} in both solvers "
                         "(needs --sgf-keep-fringe >= 1)")
-    s.add_argument("--relax", choices=["none", "aitken", "fixed"], default="none",
+    s.add_argument("--relax", choices=["none", "fixed"], default="none",
                    help="relaxation of received fringe values on outer iterations")
-    s.add_argument("--omega-max", type=float, default=5.0,
-                   help="upper clamp of the Aitken relaxation factor")
     s.add_argument("--log-exchange", action="store_true",
                    help="log per-exchange fringe-value changes (exchange_sgf.log, exchange_ugf.log)")
     s.add_argument("--standalone", action="store_true",

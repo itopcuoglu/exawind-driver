@@ -54,7 +54,6 @@ def tag_of(args):
     tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
     tag += "_pm" if args.sgf_pin_pressure_mean else ""
     tag += {"none": "", "both": "_xv", "ugf": "_xvu", "sgf": "_xvs"}[args.extrap_vel]
-    tag += f"_ait{args.omega_max:g}" if args.relax == "aitken" else ""
     if args.relax == "fixed":
         tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
     tag += "_log" if args.log_exchange else ""
@@ -157,9 +156,6 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
         opts += ["log_fringe_divergence: true"]
     if args.extrap_vel in ("both", "ugf"):
         opts += ["ugf_extrapolate_fringe_velocity: true"]
-    if args.relax == "aitken":
-        opts += ["exchange_relaxation: aitken",
-                 f"exchange_relaxation_omega_max: {args.omega_max:g}"]
     if args.relax == "fixed":
         opts += ["exchange_relaxation: fixed",
                  f"exchange_relaxation_omega_pressure: {args.omega_p:g}",
@@ -225,10 +221,9 @@ def main():
                        default=True, help="later-pass pressure rules, first-pass rules off")
         s.add_argument("--sgf-keep-fringe", type=int, choices=[0, 1, 2], default=1)
         s.add_argument("--sgf-pin-pressure-mean", action="store_true")
-        s.add_argument("--relax", choices=["none", "aitken", "fixed"], default="none")
+        s.add_argument("--relax", choices=["none", "fixed"], default="none")
         s.add_argument("--omega-p", type=float, default=0.25)
         s.add_argument("--omega-u", type=float, default=1.0)
-        s.add_argument("--omega-max", type=float, default=5.0)
         s.add_argument("--log-exchange", action="store_true")
         s.add_argument("--log-div", action="store_true",
                        help="log the velocity divergence next to the fringe on every exchange")

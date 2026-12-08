@@ -316,8 +316,8 @@ void KynemaUGF::log_fringe_divergence()
 
 void KynemaUGF::log_exchange_change()
 {
-    // See KynemaSGF::log_exchange_change. Statistics and Aitken dot products
-    // use locally owned fringe nodes only, so shared nodes count once; the
+    // See KynemaSGF::log_exchange_change. Statistics use locally owned
+    // fringe nodes only, so shared nodes count once; the
     // relaxation is applied to every local fringe node (owned, shared and
     // aura), from values that agree across ranks, so copies stay consistent.
     namespace er = exchange_relaxation;
@@ -335,16 +335,14 @@ void KynemaUGF::log_exchange_change()
         const char* name;
         stk::mesh::Field<double>* fld;
         std::vector<double>& prev;
-        std::vector<double>& res;
-        RelaxState& st;
     };
     Item items[] = {
         {"velocity",
          meta.get_field<double>(stk::topology::NODE_RANK, "velocity"),
-         m_log_prev_vel, m_relax_res_vel, m_relax_vel},
+         m_log_prev_vel},
         {"pressure",
          meta.get_field<double>(stk::topology::NODE_RANK, "pressure"),
-         m_log_prev_p, m_relax_res_p, m_relax_p}};
+         m_log_prev_p}};
 
     int rank = 0;
     MPI_Comm_rank(m_comm, &rank);
@@ -364,8 +362,8 @@ void KynemaUGF::log_exchange_change()
         const stk::mesh::Selector sel = stk::mesh::selectField(*it.fld);
         const auto& bkts = bulk.get_buckets(stk::topology::NODE_RANK, sel);
         std::vector<double> cur, d;
-        // sum of squares, fringe count, sum, r.r, r.r_prev (owned nodes)
-        double loc[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+        // sum of squares, fringe count, sum (owned nodes)
+        double loc[3] = {0.0, 0.0, 0.0};
         double lmax = 0.0;
         int nc = 1;
         size_t idx = 0;
@@ -386,8 +384,6 @@ void KynemaUGF::log_exchange_change()
                     if (!fringe || !owned || !m_have_log_prev) continue;
                     loc[0] += dv * dv;
                     loc[2] += dv;
-                    loc[3] += dv * dv;
-                    if (it.st.have_res) loc[4] += dv * it.res.at(idx);
                     lmax = std::max(lmax, std::abs(dv));
                 }
             }
@@ -398,15 +394,12 @@ void KynemaUGF::log_exchange_change()
                 throw std::runtime_error(
                     "log_exchange_changes: UGF node count changed");
             }
-            double glob[5], gmax;
-            MPI_Allreduce(loc, glob, 5, MPI_DOUBLE, MPI_SUM, m_comm);
+            double glob[3], gmax;
+            MPI_Allreduce(loc, glob, 3, MPI_DOUBLE, MPI_SUM, m_comm);
             MPI_Allreduce(&lmax, &gmax, 1, MPI_DOUBLE, MPI_MAX, m_comm);
 
-            // Aitken from the step's third exchange on (pass >= 2), fixed
-            // relaxation from the second (pass >= 1)
-            if (er::aitken && m_log_pass >= 2 && it.st.have_res) {
-                omega = er::aitken_omega(it.st.omega, glob[3], glob[4], it.st.rr);
-            } else if (er::fixed && m_log_pass >= 1) {
+            // Fixed relaxation from the step's second exchange on (pass >= 1)
+            if (er::fixed && m_log_pass >= 1) {
                 omega = (std::string(it.name) == "pressure")
                             ? er::omega_pressure
                             : er::omega_velocity;
@@ -436,14 +429,6 @@ void KynemaUGF::log_exchange_change()
                 out << m_log_step << " " << m_log_pass << " " << it.name << " "
                     << rms << " " << gmax << " " << static_cast<long>(glob[1])
                     << " " << mean << " " << omega << "\n";
-            }
-            if (m_log_pass >= 1) {
-                it.res.swap(d);
-                it.st.have_res = true;
-                it.st.omega = omega;
-                it.st.rr = glob[3];
-            } else {
-                it.st.have_res = false;
             }
         }
         it.prev.swap(cur);

@@ -29,15 +29,6 @@ private:
     int m_log_pass{0};
     bool m_have_log_prev{false};
     std::vector<double> m_log_prev_vel, m_log_prev_p;
-    //! Aitken relaxation of received fringe values (ExchangeRelaxation.h)
-    struct RelaxState
-    {
-        bool have_res{false};
-        double omega{1.0};
-        double rr{0.0};
-    };
-    RelaxState m_relax_vel, m_relax_p;
-    std::vector<double> m_relax_res_vel, m_relax_res_p;
     void log_exchange_change();
     //! Fringe divergence log (s_log_divergence): step and pass counters
     int m_div_step{0};

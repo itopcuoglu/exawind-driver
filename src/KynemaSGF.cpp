@@ -284,7 +284,7 @@ void KynemaSGF::log_exchange_change()
     // minus the value used after the previous exchange: on pass 0 that is the
     // last pass of the previous step (the step-to-step change), on later
     // passes the previous pass of this step (the change per outer iteration).
-    // With Aitken relaxation the fringe value used is prev + omega r (see
+    // With fixed relaxation the fringe value used is prev + omega r (see
     // ExchangeRelaxation.h); the log records r and omega.
     namespace er = exchange_relaxation;
     auto& repo = m_incflo.repo();
@@ -295,15 +295,12 @@ void KynemaSGF::log_exchange_change()
         kynema_sgf::Field& fld;
         const kynema_sgf::IntField& ib;
         std::vector<std::unique_ptr<amrex::MultiFab>>& prev;
-        std::vector<std::unique_ptr<amrex::MultiFab>>& res;
-        RelaxState& st;
     };
     Item items[] = {
         {"velocity", repo.get_field("velocity"),
-         repo.get_int_field("iblank_cell"), m_log_prev_vel, m_relax_res_vel,
-         m_relax_vel},
+         repo.get_int_field("iblank_cell"), m_log_prev_vel},
         {"pressure", repo.get_field("p"), repo.get_int_field("iblank_node"),
-         m_log_prev_p, m_relax_res_p, m_relax_p}};
+         m_log_prev_p}};
 
     const auto& sim = m_incflo.sim();
     const amrex::Real time_fillpatch = sim.is_during_overset_advance()
@@ -322,9 +319,7 @@ void KynemaSGF::log_exchange_change()
     for (auto& it : items) {
         const int nc = it.fld.num_comp();
         it.prev.resize(nlevels);
-        it.res.resize(nlevels);
         double ss = 0.0, mx = 0.0, cnt = 0.0, sm = 0.0;
-        double rr = 0.0, rp = 0.0;
         std::vector<std::unique_ptr<amrex::MultiFab>> dv(nlevels);
         if (m_have_log_prev) {
             for (int lev = 0; lev < nlevels; ++lev) {
@@ -359,21 +354,12 @@ void KynemaSGF::log_exchange_change()
                     sm += d.sum_unique(n, false, period);
                     mx = std::max(mx, d.norm0(n));
                 }
-                rr += amrex::MultiFab::Dot(d, 0, d, 0, nc, 0);
-                if (it.st.have_res) {
-                    rp += amrex::MultiFab::Dot(*it.res[lev], 0, d, 0, nc, 0);
-                }
             }
         }
 
-        // Aitken relaxes from the step's third exchange on (pass >= 2), with
-        // omega = 1 before seeding the recursion; fixed relaxation from the
-        // second (pass >= 1).
+        // Fixed relaxation from the step's second exchange on (pass >= 1)
         double omega = 1.0;
-        if (er::aitken && m_have_log_prev && m_log_pass >= 2 &&
-            it.st.have_res) {
-            omega = er::aitken_omega(it.st.omega, rr, rp, it.st.rr);
-        } else if (er::fixed && m_have_log_prev && m_log_pass >= 1) {
+        if (er::fixed && m_have_log_prev && m_log_pass >= 1) {
             omega = (std::string(it.name) == "pressure") ? er::omega_pressure
                                                          : er::omega_velocity;
         }
@@ -407,18 +393,6 @@ void KynemaSGF::log_exchange_change()
             out << m_log_step << " " << m_log_pass << " " << it.name << " "
                 << rms << " " << mx << " " << static_cast<long>(cnt) << " "
                 << mean << " " << omega << "\n";
-        }
-
-        // Residual history for the next pass of this step (none across steps)
-        if (m_have_log_prev && m_log_pass >= 1) {
-            for (int lev = 0; lev < nlevels; ++lev) {
-                it.res[lev] = std::move(dv[lev]);
-            }
-            it.st.have_res = true;
-            it.st.omega = omega;
-            it.st.rr = rr;
-        } else {
-            it.st.have_res = false;
         }
 
         for (int lev = 0; lev < nlevels; ++lev) {
