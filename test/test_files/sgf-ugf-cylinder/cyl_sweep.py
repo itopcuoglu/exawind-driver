@@ -53,6 +53,7 @@ def tag_of(args):
         tag += "_ptl"
     tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
     tag += "_pm" if args.sgf_pin_pressure_mean else ""
+    tag += "_pinc" if args.sgf_project_increment else ""
     tag += {"none": "", "both": "_xv", "ugf": "_xvu", "sgf": "_xvs"}[args.extrap_vel]
     if args.relax == "fixed":
         tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
@@ -105,6 +106,8 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
         sgf += f"incflo.overset_keep_fringe_velocity = {args.sgf_keep_fringe}\n"
     if args.sgf_pin_pressure_mean:
         sgf += "incflo.overset_pin_pressure_mean = 1\n"
+    if args.sgf_project_increment:
+        sgf += "incflo.project_velocity_increment = 1\n"
     if args.extrap_vel in ("both", "sgf"):
         sgf += "incflo.overset_extrapolate_fringe_velocity = 1\n"
     (case / "cylinder-sgf.inp").write_text(sgf)
@@ -225,6 +228,8 @@ def main():
         s.add_argument("--omega-p", type=float, default=0.25)
         s.add_argument("--omega-u", type=float, default=1.0)
         s.add_argument("--log-exchange", action="store_true")
+        s.add_argument("--sgf-project-increment", action="store_true",
+                       help="SGF incflo.project_velocity_increment = 1: project U* - U^n + dt Gp")
         s.add_argument("--log-div", action="store_true",
                        help="log the velocity divergence next to the fringe on every exchange")
         s.add_argument("--extrap-vel", nargs="?", const="both", default="none",
