@@ -257,6 +257,10 @@ int main(int argc, char** argv)
         driver::KynemaSGF::s_log_exchange = true;
         driver::KynemaUGF::s_log_exchange = true;
     }
+    if (node["ugf_extrapolate_fringe_velocity"] &&
+        node["ugf_extrapolate_fringe_velocity"].as<bool>()) {
+        driver::KynemaUGF::s_extrapolate_velocity = true;
+    }
     if (node["exchange_relaxation"]) {
         const auto which = node["exchange_relaxation"].as<std::string>();
         if (which == "aitken") {

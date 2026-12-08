@@ -95,12 +95,14 @@ void KynemaUGF::prepare_solver_epilog()
 
 bool KynemaUGF::s_pressure_time_levels = false;
 bool KynemaUGF::s_log_exchange = false;
+bool KynemaUGF::s_extrapolate_velocity = false;
 KynemaUGF::FirstPass KynemaUGF::s_ptl_first_pass =
     KynemaUGF::FirstPass::Extrapolate;
 
 void KynemaUGF::pre_advance_stage0(size_t inonlin)
 {
     if (inonlin < 1) m_exchanges_in_step = 0;
+    if (inonlin < 1) m_vel_exchanges_in_step = 0;
     if (inonlin < 1) {
         ++m_log_step;
         m_log_pass = 0;
@@ -172,6 +174,7 @@ void KynemaUGF::register_solution()
 void KynemaUGF::update_solution()
 {
     m_sim.timeIntegrator_->overset_->update_solution();
+    if (s_extrapolate_velocity) velocity_extrapolation_update();
     if (s_log_exchange || exchange_relaxation::active()) log_exchange_change();
     if (s_pressure_time_levels) pressure_time_levels_update();
 }
@@ -312,6 +315,62 @@ void KynemaUGF::log_exchange_change()
     }
     m_have_log_prev = true;
     ++m_log_pass;
+}
+
+void KynemaUGF::velocity_extrapolation_update()
+{
+    // On the step's first exchange the fringe nodes hold the received u^n.
+    // Replace it with 2 u^n - u^{n-1}, u^{n-1} being the value received on
+    // the previous step's first exchange; later exchanges are left alone.
+    const bool first = (m_vel_exchanges_in_step == 0);
+    ++m_vel_exchanges_in_step;
+    if (!first) return;
+    const auto& realms = m_sim.timeIntegrator_->realmVec_;
+    if (realms.size() != 1u) {
+        throw std::runtime_error(
+            "ugf_extrapolate_fringe_velocity supports one UGF realm per solver");
+    }
+    auto* realm = realms.at(0);
+    auto& meta = realm->meta_data();
+    auto& bulk = realm->bulk_data();
+    auto* vel = meta.get_field<double>(stk::topology::NODE_RANK, "velocity");
+    const auto* iblank = meta.get_field<int>(stk::topology::NODE_RANK, "iblank");
+    if (vel == nullptr || iblank == nullptr) {
+        throw std::runtime_error(
+            "ugf_extrapolate_fringe_velocity: missing UGF fields");
+    }
+    const stk::mesh::Selector sel = stk::mesh::selectField(*vel);
+    const auto& bkts = bulk.get_buckets(stk::topology::NODE_RANK, sel);
+    std::vector<double> recv;
+    for (auto* b : bkts) {
+        const int nc =
+            static_cast<int>(stk::mesh::field_scalars_per_entity(*vel, *b));
+        const double* fd = stk::mesh::field_data(*vel, *b);
+        recv.insert(recv.end(), fd, fd + b->size() * nc);
+    }
+    if (m_have_u_first) {
+        if (m_u_first.size() != recv.size()) {
+            throw std::runtime_error(
+                "ugf_extrapolate_fringe_velocity: UGF node count changed");
+        }
+        size_t k = 0;
+        for (auto* b : bkts) {
+            const int nc =
+                static_cast<int>(stk::mesh::field_scalars_per_entity(*vel, *b));
+            double* fd = stk::mesh::field_data(*vel, *b);
+            const int* ib = stk::mesh::field_data(*iblank, *b);
+            for (size_t in = 0; in < b->size(); ++in) {
+                for (int n = 0; n < nc; ++n, ++k) {
+                    if (ib[in] != -1) continue;
+                    fd[in * nc + n] = 2.0 * recv[k] - m_u_first[k];
+                }
+            }
+        }
+        vel->modify_on_host();
+        vel->sync_to_device();
+    }
+    m_u_first.swap(recv);
+    m_have_u_first = true;
 }
 
 void KynemaUGF::pressure_time_levels_update()

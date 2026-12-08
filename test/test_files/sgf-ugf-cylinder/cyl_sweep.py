@@ -53,6 +53,7 @@ def tag_of(args):
         tag += "_ptl"
     tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
     tag += "_pm" if args.sgf_pin_pressure_mean else ""
+    tag += {"none": "", "both": "_xv", "ugf": "_xvu", "sgf": "_xvs"}[args.extrap_vel]
     tag += f"_ait{args.omega_max:g}" if args.relax == "aitken" else ""
     if args.relax == "fixed":
         tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
@@ -104,6 +105,8 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
         sgf += f"incflo.overset_keep_fringe_velocity = {args.sgf_keep_fringe}\n"
     if args.sgf_pin_pressure_mean:
         sgf += "incflo.overset_pin_pressure_mean = 1\n"
+    if args.extrap_vel in ("both", "sgf"):
+        sgf += "incflo.overset_extrapolate_fringe_velocity = 1\n"
     (case / "cylinder-sgf.inp").write_text(sgf)
 
     # --- UGF ---
@@ -149,6 +152,8 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
                  "ptl_ugf_first_pass: none"]
     if args.log_exchange:
         opts += ["log_exchange_changes: true"]
+    if args.extrap_vel in ("both", "ugf"):
+        opts += ["ugf_extrapolate_fringe_velocity: true"]
     if args.relax == "aitken":
         opts += ["exchange_relaxation: aitken",
                  f"exchange_relaxation_omega_max: {args.omega_max:g}"]
@@ -219,6 +224,9 @@ def main():
         s.add_argument("--omega-u", type=float, default=1.0)
         s.add_argument("--omega-max", type=float, default=5.0)
         s.add_argument("--log-exchange", action="store_true")
+        s.add_argument("--extrap-vel", nargs="?", const="both", default="none",
+                   choices=["none", "both", "ugf", "sgf"],
+                       help="first pass: fringe velocity 2 u^n - u^{n-1} in both solvers")
         s.add_argument("--ugf-tol", type=float, default=1e-8,
                        help="UGF linear solver tolerance (test input: 1e-5)")
     s = sp.choices["spinup"]

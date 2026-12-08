@@ -49,6 +49,14 @@ private:
 
     void pressure_time_levels_update();
 
+    //! Fringe velocity received at the previous step's first exchange
+    //! (u^{n-1}), one entry per node component in bucket order; used with
+    //! s_extrapolate_velocity
+    std::vector<double> m_u_first;
+    bool m_have_u_first{false};
+    int m_vel_exchanges_in_step{0};
+    void velocity_extrapolation_update();
+
 public:
     //! Give UGF its fringe pressure at n+1 on every exchange, extrapolated
     //! from SGF's p^{n-1/2} and p^{n-3/2} on the first pass and from
@@ -62,6 +70,10 @@ public:
     //! p^{n-3/2}, centred at n), or none (keep the received p^{n-1/2})
     enum class FirstPass { Extrapolate, Gentle, None };
     static FirstPass s_ptl_first_pass;
+    //! On the step's first exchange, use 2 u^n - u^{n-1} at fringe nodes
+    //! instead of the received u^n (NP1 state only: Nalu has already
+    //! rotated its states, so N keeps u^n)
+    static bool s_extrapolate_velocity;
 
     static void initialize();
     static void finalize();

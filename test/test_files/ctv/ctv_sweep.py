@@ -59,6 +59,7 @@ def setup(args):
                         tag += f"_s{args.ptl_sgf_first}_u{args.ptl_ugf_first}"
                 tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
                 tag += "_pm" if args.sgf_pin_pressure_mean else ""
+                tag += {"none": "", "both": "_xv", "ugf": "_xvu", "sgf": "_xvs"}[args.extrap_vel]
                 tag += f"_ait{args.omega_max:g}" if args.relax == "aitken" else ""
                 if args.relax == "fixed":
                     tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
@@ -76,6 +77,8 @@ def setup(args):
                     sgf += f"incflo.overset_keep_fringe_velocity = {args.sgf_keep_fringe}\n"
                 if args.sgf_pin_pressure_mean:
                     sgf += "incflo.overset_pin_pressure_mean = 1\n"
+                if args.extrap_vel in ("both", "sgf"):
+                    sgf += "incflo.overset_extrapolate_fringe_velocity = 1\n"
                 if args.standalone:
                     sgf = sub(sgf, r"^time\.stop_time\s*=.*$", f"time.stop_time = {args.end_time!r}", "sgf")
                     sgf = sub(sgf, r"^time\.max_step\s*=.*$", f"time.max_step = {nsteps}", "sgf")
@@ -108,6 +111,7 @@ def setup(args):
                        if args.sgf_later_pressure != "received" else "")
                     + (r"\n\1pressure_time_levels: true" if args.pressure_time_levels else "")
                     + (r"\n\1log_exchange_changes: true" if args.log_exchange else "")
+                    + (r"\n\1ugf_extrapolate_fringe_velocity: true" if args.extrap_vel in ("both", "ugf") else "")
                     + (rf"\n\1exchange_relaxation: aitken\n\1exchange_relaxation_omega_max: {args.omega_max:g}"
                        if args.relax == "aitken" else "")
                     + (rf"\n\1exchange_relaxation: fixed\n\1exchange_relaxation_omega_pressure: {args.omega_p:g}"
@@ -210,6 +214,10 @@ def main():
                    help="pressure relaxation factor for --relax fixed")
     s.add_argument("--omega-u", type=float, default=1.0,
                    help="velocity relaxation factor for --relax fixed")
+    s.add_argument("--extrap-vel", nargs="?", const="both", default="none",
+                   choices=["none", "both", "ugf", "sgf"],
+                   help="first pass: fringe velocity 2 u^n - u^{n-1} in both solvers "
+                        "(needs --sgf-keep-fringe >= 1)")
     s.add_argument("--relax", choices=["none", "aitken", "fixed"], default="none",
                    help="relaxation of received fringe values on outer iterations")
     s.add_argument("--omega-max", type=float, default=5.0,
