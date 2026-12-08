@@ -194,13 +194,16 @@ def sweep(args):
     for nl in args.nonlin:
         for k in range(args.levels):
             dt = args.dt0 / 2**k
-            n = round(args.window / dt)
-            if abs(n * dt - args.window) > 1e-9:
-                sys.exit(f"window {args.window} is not a multiple of dt {dt}")
+            if args.steps:
+                n = args.steps
+            else:
+                n = round(args.window / dt)
+                if abs(n * dt - args.window) > 1e-9:
+                    sys.exit(f"window {args.window} is not a multiple of dt {dt}")
             if dt < 0.1 * s_dt:
                 sys.exit(f"dt {dt} < 0.1 x spin-up dt {s_dt}: SGF would switch "
                          "to its small-dt projection on the first step")
-            case = out / f"nl{nl}{tag_of(args)}" / f"dt{k}"
+            case = out / f"nl{nl}{tag_of(args)}{f'_s{n}' if args.steps else ''}" / f"dt{k}"
             # Output only at the window end: the first multiple of the
             # interval after the restart step
             write_case(case, args, dt, n, nl, out_every=s_steps + n, spinup=sp)
@@ -240,6 +243,9 @@ def main():
     s = sp.choices["sweep"]
     s.add_argument("--spinup", required=True, help="spin-up run directory")
     s.add_argument("--window", type=float, default=5.12)
+    s.add_argument("--steps", type=int, default=0,
+                   help="run this many steps at every dt instead of a fixed window "
+                        "(series name gets _s<steps>)")
     s.add_argument("--dt0", type=float, default=0.04)
     s.add_argument("--levels", type=int, default=4)
     args = p.parse_args()
