@@ -174,28 +174,42 @@ def spinup(args):
     converged coupled state."""
     out = pathlib.Path(args.out).resolve()
     case = out / args.name
-    sp, prev = None, 0
+    sp, prev, t0 = None, 0, 0.0
     if args.restart_from:
         sdir = pathlib.Path(args.restart_from).resolve()
         prev, t0, dt0 = read_info(sdir)
-        if abs(dt0 - args.dt) > 1e-12:
-            sys.exit(f"continuation must keep the spin-up dt {dt0}")
+        if abs(dt0 - args.dt) > 1e-12 and not args.change_dt:
+            sys.exit(f"continuation must keep the spin-up dt {dt0} (or --change-dt)")
+        if args.dt < 0.1 * dt0:
+            sys.exit(f"dt {args.dt} < 0.1 x spin-up dt {dt0}: SGF would switch "
+                     "to its small-dt projection on the first step")
         sp = {"dir": sdir, "steps": prev, "time": t0}
     total = prev + args.steps
+    t_end = t0 + args.dt * args.steps
     write_case(case, args, args.dt, args.steps, args.nonlin[0],
                out_every=args.plot_every or total, spinup=sp, write_restart=total)
-    (case / "spinup.info").write_text(f"{total} {args.dt * total!r} {args.dt!r}\n")
-    print(case, f"dt={args.dt!r} steps={args.steps} total={total} t_end={args.dt * total!r}")
+    (case / "spinup.info").write_text(f"{total} {t_end!r} {args.dt!r}\n")
+    print(case, f"dt={args.dt!r} steps={args.steps} total={total} t_end={t_end!r}")
 
 
 def sweep(args):
     out = pathlib.Path(args.out).resolve()
-    sdir = pathlib.Path(args.spinup).resolve()
-    s_steps, s_time, s_dt = read_info(sdir)
-    sp = {"dir": sdir, "steps": s_steps, "time": s_time}
+    if args.spinups:
+        if len(args.spinups) != args.levels:
+            sys.exit("--spinups needs one directory per level")
+        sdirs = [pathlib.Path(d).resolve() for d in args.spinups]
+    elif args.spinup:
+        sdirs = [pathlib.Path(args.spinup).resolve()] * args.levels
+    else:
+        sys.exit("give --spinup or --spinups")
     for nl in args.nonlin:
         for k in range(args.levels):
             dt = args.dt0 / 2**k
+            sdir = sdirs[k]
+            s_steps, s_time, s_dt = read_info(sdir)
+            sp = {"dir": sdir, "steps": s_steps, "time": s_time}
+            if args.spinups and abs(s_dt - dt) > 1e-12:
+                sys.exit(f"{sdir} ran at dt {s_dt}, level {k} needs {dt}")
             if args.steps:
                 n = args.steps
             else:
@@ -241,12 +255,18 @@ def main():
     s.add_argument("--name", default="spinup", help="run directory name under --out")
     s.add_argument("--from", dest="restart_from",
                    help="continue this spin-up (same dt) instead of starting at t = 0")
+    s.add_argument("--change-dt", action="store_true",
+                   help="with --from: continue at a different dt (sweeps restarted "
+                        "from it then keep their dt)")
     s.add_argument("--dt", type=float, default=0.04)
     s.add_argument("--steps", type=int, default=4096)
     s.add_argument("--plot-every", type=int, default=0,
                    help="SGF plot / UGF output interval (default: last step only)")
     s = sp.choices["sweep"]
-    s.add_argument("--spinup", required=True, help="spin-up run directory")
+    s.add_argument("--spinup", help="spin-up run directory (all levels)")
+    s.add_argument("--spinups", nargs="+",
+                   help="one spin-up per level, each run at that level's dt, so that "
+                        "no restart changes dt")
     s.add_argument("--window", type=float, default=5.12)
     s.add_argument("--steps", type=int, default=0,
                    help="run this many steps at every dt instead of a fixed window "
