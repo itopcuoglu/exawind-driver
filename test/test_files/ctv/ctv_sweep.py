@@ -65,6 +65,7 @@ def setup(args):
                     tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
                 tag += "_log" if args.log_exchange else ""
                 tag += "_div" if args.log_div else ""
+                tag += "_tsdiag" if args.ugf_timescale == "momentum_diag_inv" else ""
                 series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
                 case = out / series / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
@@ -97,6 +98,9 @@ def setup(args):
                 ugf = sub(ugf, r"^(\s*output_frequency:) 10$", rf"\1 {nsteps}", "ugf")
                 ugf = sub(ugf, r"^(\s*file_name:).*$", r"\1 ctv_ugf.dat", "ugf")
                 ugf = sub(ugf, r"^(\s*time_step:).*$", rf"\1 {dt!r}", "ugf")
+                if args.ugf_timescale != "default":
+                    ugf = sub(ugf, r"^(\s*)name: myOptions$",
+                              rf"\1name: myOptions\n\1projected_timescale_type: {args.ugf_timescale}", "ugf")
                 ugf = sub(ugf, r"^(\s*termination_step_count:).*$", rf"\1 {2 * nsteps}", "ugf")
                 (case / "ctv-ugf.yaml").write_text(ugf)
 
@@ -224,6 +228,8 @@ def main():
                    choices=["none", "both", "ugf", "sgf"],
                    help="first pass: fringe velocity 2 u^n - u^{n-1} in both solvers "
                         "(needs --sgf-keep-fringe >= 1)")
+    s.add_argument("--ugf-timescale", choices=["default", "momentum_diag_inv"], default="default",
+                   help="UGF projected_timescale_type (default: dt/gamma1 everywhere)")
     s.add_argument("--relax", choices=["none", "fixed"], default="none",
                    help="relaxation of received fringe values on outer iterations")
     s.add_argument("--log-exchange", action="store_true",
