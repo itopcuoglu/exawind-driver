@@ -64,6 +64,7 @@ def setup(args):
                 if args.relax == "fixed":
                     tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
                 tag += "_log" if args.log_exchange else ""
+                tag += "_div" if args.log_div else ""
                 series = f"m{mesh}_sgf_fp{nl}" if args.standalone else f"m{mesh}_nl{nl}_pic{pic}{tag}"
                 case = out / series / f"dt{k}"
                 case.mkdir(parents=True, exist_ok=True)
@@ -111,6 +112,7 @@ def setup(args):
                        if args.sgf_later_pressure != "received" else "")
                     + (r"\n\1pressure_time_levels: true" if args.pressure_time_levels else "")
                     + (r"\n\1log_exchange_changes: true" if args.log_exchange else "")
+                    + (r"\n\1log_fringe_divergence: true" if args.log_div else "")
                     + (r"\n\1ugf_extrapolate_fringe_velocity: true" if args.extrap_vel in ("both", "ugf") else "")
                     + (rf"\n\1exchange_relaxation: aitken\n\1exchange_relaxation_omega_max: {args.omega_max:g}"
                        if args.relax == "aitken" else "")
@@ -214,6 +216,8 @@ def main():
                    help="pressure relaxation factor for --relax fixed")
     s.add_argument("--omega-u", type=float, default=1.0,
                    help="velocity relaxation factor for --relax fixed")
+    s.add_argument("--log-div", action="store_true",
+                   help="log the velocity divergence next to the fringe on every exchange")
     s.add_argument("--extrap-vel", nargs="?", const="both", default="none",
                    choices=["none", "both", "ugf", "sgf"],
                    help="first pass: fringe velocity 2 u^n - u^{n-1} in both solvers "

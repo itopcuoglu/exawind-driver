@@ -36,6 +36,10 @@ private:
     RelaxState m_relax_vel, m_relax_p;
     std::vector<std::unique_ptr<amrex::MultiFab>> m_relax_res_vel, m_relax_res_p;
     void log_exchange_change();
+    //! Fringe divergence log (s_log_divergence): step and pass counters
+    int m_div_step{0};
+    int m_div_pass{0};
+    void log_fringe_divergence();
     //! Fringe pressure received at this step's and the previous step's
     //! first exchange (UGF p^n and p^{n-1}); used with pressure_time_levels
     std::vector<std::unique_ptr<amrex::MultiFab>> m_p_first;
@@ -58,6 +62,10 @@ public:
     //! Log, per exchange, the RMS and max change of the values received at
     //! fringe points (exchange_sgf.log)
     static bool s_log_exchange;
+    //! Log, per exchange, the velocity divergence the projection would see
+    //! at field nodes next to the fringe and at the other field nodes
+    //! (divergence_sgf.log / divergence_ugf.log)
+    static bool s_log_divergence;
     //! With pressure_time_levels: apply the first-pass rule (1.5 p^n -
     //! 0.5 p^{n-1}); if false, the first pass keeps the received p^n
     static bool s_ptl_first_pass;
@@ -96,6 +104,7 @@ protected:
     void post_overset_conn_work() override;
     void register_solution() override;
     void update_solution() override;
+    void update_solution_received();
     void dump_simulation_time() override {};
     MPI_Comm m_comm;
 };

@@ -39,6 +39,10 @@ private:
     RelaxState m_relax_vel, m_relax_p;
     std::vector<double> m_relax_res_vel, m_relax_res_p;
     void log_exchange_change();
+    //! Fringe divergence log (s_log_divergence): step and pass counters
+    int m_div_step{0};
+    int m_div_pass{0};
+    void log_fringe_divergence();
     //! Pressure received at this step's and the previous step's first
     //! exchange (SGF p^{n-1/2} and p^{n-3/2}), one entry per node in bucket
     //! order; used with pressure_time_levels
@@ -65,6 +69,10 @@ public:
     //! Log, per exchange, the RMS and max change of the values received at
     //! fringe nodes (exchange_ugf.log)
     static bool s_log_exchange;
+    //! Log, per exchange, the velocity divergence the projection would see
+    //! at field nodes next to the fringe and at the other field nodes
+    //! (divergence_sgf.log / divergence_ugf.log)
+    static bool s_log_divergence;
     //! With pressure_time_levels, the first-pass rule: extrapolate to n+1
     //! (2.5 p^{n-1/2} - 1.5 p^{n-3/2}), gentle (1.5 p^{n-1/2} - 0.5
     //! p^{n-3/2}, centred at n), or none (keep the received p^{n-1/2})

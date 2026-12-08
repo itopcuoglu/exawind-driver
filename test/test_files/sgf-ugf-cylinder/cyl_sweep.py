@@ -58,6 +58,7 @@ def tag_of(args):
     if args.relax == "fixed":
         tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
     tag += "_log" if args.log_exchange else ""
+    tag += "_div" if args.log_div else ""
     return tag
 
 
@@ -152,6 +153,8 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
                  "ptl_ugf_first_pass: none"]
     if args.log_exchange:
         opts += ["log_exchange_changes: true"]
+    if args.log_div:
+        opts += ["log_fringe_divergence: true"]
     if args.extrap_vel in ("both", "ugf"):
         opts += ["ugf_extrapolate_fringe_velocity: true"]
     if args.relax == "aitken":
@@ -227,6 +230,8 @@ def main():
         s.add_argument("--omega-u", type=float, default=1.0)
         s.add_argument("--omega-max", type=float, default=5.0)
         s.add_argument("--log-exchange", action="store_true")
+        s.add_argument("--log-div", action="store_true",
+                       help="log the velocity divergence next to the fringe on every exchange")
         s.add_argument("--extrap-vel", nargs="?", const="both", default="none",
                    choices=["none", "both", "ugf", "sgf"],
                        help="first pass: fringe velocity 2 u^n - u^{n-1} in both solvers")

@@ -81,6 +81,7 @@ KynemaSGF::LaterPassPressure KynemaSGF::s_later_pass_pressure =
 
 bool KynemaSGF::s_pressure_time_levels = false;
 bool KynemaSGF::s_log_exchange = false;
+bool KynemaSGF::s_log_divergence = false;
 bool KynemaSGF::s_ptl_first_pass = true;
 
 void KynemaSGF::pre_advance_stage0(size_t inonlin)
@@ -90,6 +91,8 @@ void KynemaSGF::pre_advance_stage0(size_t inonlin)
     if (inonlin < 1) {
         ++m_log_step;
         m_log_pass = 0;
+        ++m_div_step;
+        m_div_pass = 0;
     }
     if (inonlin < 1) {
         m_incflo.sim().time().new_timestep();
@@ -141,6 +144,103 @@ void KynemaSGF::register_solution()
 }
 
 void KynemaSGF::update_solution()
+{
+    update_solution_received();
+    if (s_log_divergence) log_fringe_divergence();
+}
+
+void KynemaSGF::log_fringe_divergence()
+{
+    // Nodal divergence of the cell velocity (the nodal projection's right-hand
+    // side, without 1/dt) at field nodes (iblank_node == 1) whose eight
+    // cells are field or fringe cells: "near" if any of them is a fringe cell
+    // (iblank_cell == -1), "far" otherwise. Level 0; nodes next to holes or
+    // non-periodic domain boundaries are skipped.
+    auto& repo = m_incflo.repo();
+    const auto& geom = repo.mesh().Geom(0);
+    const auto period = geom.periodicity();
+    const auto& vel = repo.get_field("velocity")(0);
+    const auto& ibc = repo.get_int_field("iblank_cell")(0);
+    const auto& ibn = repo.get_int_field("iblank_node")(0);
+    amrex::MultiFab u(vel.boxArray(), vel.DistributionMap(), AMREX_SPACEDIM, 1);
+    u.setVal(0.0);
+    amrex::MultiFab::Copy(u, vel, 0, 0, AMREX_SPACEDIM, 0);
+    u.FillBoundary(period);
+    amrex::iMultiFab ic(ibc.boxArray(), ibc.DistributionMap(), 1, 1);
+    ic.setVal(0); // outside the domain: treated as a hole, node skipped
+    amrex::iMultiFab::Copy(ic, ibc, 0, 0, 1, 0);
+    ic.FillBoundary(period);
+    const auto& nba = ibn.boxArray();
+    const auto& ndm = ibn.DistributionMap();
+    amrex::MultiFab dn(nba, ndm, 1, 0), df(nba, ndm, 1, 0), cn(nba, ndm, 1, 0),
+        cf(nba, ndm, 1, 0);
+    const auto dxi = geom.InvCellSizeArray();
+    const auto& ua = u.const_arrays();
+    const auto& ica = ic.const_arrays();
+    const auto& ina = ibn.const_arrays();
+    const auto& dna = dn.arrays();
+    const auto& dfa = df.arrays();
+    const auto& cna = cn.arrays();
+    const auto& cfa = cf.arrays();
+    amrex::ParallelFor(
+        dn, amrex::IntVect(0),
+        [=] AMREX_GPU_DEVICE(int nbx, int i, int j, int k) {
+            dna[nbx](i, j, k) = dfa[nbx](i, j, k) = 0.0;
+            cna[nbx](i, j, k) = cfa[nbx](i, j, k) = 0.0;
+            if (ina[nbx](i, j, k) != 1) return;
+            bool fringe = false;
+            for (int kk = k - 1; kk <= k; ++kk) {
+                for (int jj = j - 1; jj <= j; ++jj) {
+                    for (int ii = i - 1; ii <= i; ++ii) {
+                        const int b = ica[nbx](ii, jj, kk);
+                        if (b == 0) return;
+                        fringe = fringe || (b == -1);
+                    }
+                }
+            }
+            const auto& v = ua[nbx];
+            amrex::Real d = 0.0;
+            for (int a = 0; a <= 1; ++a) {
+                for (int b = 0; b <= 1; ++b) {
+                    d += 0.25 * dxi[0] *
+                         (v(i, j - a, k - b, 0) - v(i - 1, j - a, k - b, 0));
+                    d += 0.25 * dxi[1] *
+                         (v(i - a, j, k - b, 1) - v(i - a, j - 1, k - b, 1));
+                    d += 0.25 * dxi[2] *
+                         (v(i - a, j - b, k, 2) - v(i - a, j - b, k - 1, 2));
+                }
+            }
+            if (fringe) {
+                dna[nbx](i, j, k) = d;
+                cna[nbx](i, j, k) = 1.0;
+            } else {
+                dfa[nbx](i, j, k) = d;
+                cfa[nbx](i, j, k) = 1.0;
+            }
+        });
+    amrex::Gpu::streamSynchronize();
+    const double nn = cn.sum_unique(0, false, period);
+    const double nf = cf.sum_unique(0, false, period);
+    const double rn = dn.norm2(0, period);
+    const double rf = df.norm2(0, period);
+    const double mn = dn.norm0(0);
+    const double mf = df.norm0(0);
+    if (amrex::ParallelDescriptor::IOProcessor()) {
+        std::ofstream out("divergence_sgf.log", std::ios::app);
+        if (m_div_step <= 1 && m_div_pass == 0) {
+            out << "# step pass near_rms near_max n_near far_rms far_max "
+                   "n_far\n";
+        }
+        out << std::setprecision(6) << std::scientific << m_div_step << " "
+            << m_div_pass << " " << (nn > 0 ? rn / std::sqrt(nn) : 0.0) << " "
+            << mn << " " << static_cast<long>(nn) << " "
+            << (nf > 0 ? rf / std::sqrt(nf) : 0.0) << " " << mf << " "
+            << static_cast<long>(nf) << "\n";
+    }
+    ++m_div_pass;
+}
+
+void KynemaSGF::update_solution_received()
 {
     if (s_pressure_time_levels) {
         m_tgiface.update_solution();

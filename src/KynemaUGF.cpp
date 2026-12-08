@@ -95,6 +95,7 @@ void KynemaUGF::prepare_solver_epilog()
 
 bool KynemaUGF::s_pressure_time_levels = false;
 bool KynemaUGF::s_log_exchange = false;
+bool KynemaUGF::s_log_divergence = false;
 bool KynemaUGF::s_extrapolate_velocity = false;
 KynemaUGF::FirstPass KynemaUGF::s_ptl_first_pass =
     KynemaUGF::FirstPass::Extrapolate;
@@ -106,6 +107,8 @@ void KynemaUGF::pre_advance_stage0(size_t inonlin)
     if (inonlin < 1) {
         ++m_log_step;
         m_log_pass = 0;
+        ++m_div_step;
+        m_div_pass = 0;
     }
     m_sim.timeIntegrator_->prepare_time_step(inonlin);
 }
@@ -177,6 +180,138 @@ void KynemaUGF::update_solution()
     if (s_extrapolate_velocity) velocity_extrapolation_update();
     if (s_log_exchange || exchange_relaxation::active()) log_exchange_change();
     if (s_pressure_time_levels) pressure_time_levels_update();
+    if (s_log_divergence) log_fringe_divergence();
+}
+
+void KynemaUGF::log_fringe_divergence()
+{
+    // Continuity imbalance Nalu's projection would see, sum over a node's
+    // edges of +-mdot / (rho V), with mdot computed as in MdotEdgeAlg
+    // (velocity, pressure-gradient stabilization with tau = 1/momentum_diag,
+    // non-orthogonal correction) from the current fields, at field nodes
+    // (iblank == 1) that are locally owned, not shared and not on a
+    // boundary: "near" if an edge neighbour is a fringe node (iblank == -1),
+    // "far" if all neighbours are field nodes.
+    const auto& realms = m_sim.timeIntegrator_->realmVec_;
+    if (realms.size() != 1u) {
+        throw std::runtime_error(
+            "log_fringe_divergence supports one UGF realm per solver");
+    }
+    auto* realm = realms.at(0);
+    auto& meta = realm->meta_data();
+    auto& bulk = realm->bulk_data();
+    using F = stk::mesh::Field<double>;
+    const auto nf = [&](const char* n) {
+        return meta.get_field<double>(stk::topology::NODE_RANK, n);
+    };
+    F* vel = nf("velocity");
+    F* pres = nf("pressure");
+    F* gp = nf("dpdx");
+    F* rho = nf("density");
+    F* udiag = nf("momentum_diag");
+    F* dvol = nf("dual_nodal_volume");
+    const auto* coords = dynamic_cast<const F*>(meta.coordinate_field());
+    const auto* iblank = meta.get_field<int>(stk::topology::NODE_RANK, "iblank");
+    const auto* area =
+        meta.get_field<double>(stk::topology::EDGE_RANK, "edge_area_vector");
+    if (!vel || !pres || !gp || !rho || !udiag || !dvol || !coords ||
+        !iblank || !area) {
+        throw std::runtime_error("log_fringe_divergence: missing UGF field");
+    }
+    for (F* f : {vel, pres, gp, rho, udiag, dvol}) f->sync_to_host();
+    const double nocFac = realm->get_noc_usage("pressure") ? 1.0 : 0.0;
+    const int nd = static_cast<int>(meta.spatial_dimension());
+    const stk::mesh::Selector sel = meta.locally_owned_part() &
+                                    !meta.globally_shared_part() &
+                                    stk::mesh::selectField(*vel);
+    const auto& bkts = bulk.get_buckets(stk::topology::NODE_RANK, sel);
+    const auto mdot = [&](stk::mesh::Entity edge) {
+        const stk::mesh::Entity* en = bulk.begin_nodes(edge);
+        const auto L = en[0], R = en[1];
+        const double* av = stk::mesh::field_data(*area, edge);
+        const double* xL = stk::mesh::field_data(*coords, L);
+        const double* xR = stk::mesh::field_data(*coords, R);
+        const double* uL = stk::mesh::field_data(*vel, L);
+        const double* uR = stk::mesh::field_data(*vel, R);
+        const double* gL = stk::mesh::field_data(*gp, L);
+        const double* gR = stk::mesh::field_data(*gp, R);
+        const double dL = *stk::mesh::field_data(*udiag, L);
+        const double dR = *stk::mesh::field_data(*udiag, R);
+        const double rL = *stk::mesh::field_data(*rho, L);
+        const double rR = *stk::mesh::field_data(*rho, R);
+        const double tau = 0.5 * (1.0 / dL + 1.0 / dR);
+        double asq = 0.0, axdx = 0.0;
+        for (int d = 0; d < nd; ++d) {
+            asq += av[d] * av[d];
+            axdx += av[d] * (xR[d] - xL[d]);
+        }
+        double m = -tau *
+                   (*stk::mesh::field_data(*pres, R) -
+                    *stk::mesh::field_data(*pres, L)) *
+                   asq / axdx;
+        for (int d = 0; d < nd; ++d) {
+            const double kxj = av[d] - asq / axdx * (xR[d] - xL[d]);
+            const double rhoU = 0.5 * (rR * uR[d] + rL * uL[d]);
+            const double G = 0.5 * (gR[d] / dR + gL[d] / dL);
+            m += (rhoU + G) * av[d] - kxj * G * nocFac;
+        }
+        return m;
+    };
+    // sum d^2, count: near, far
+    double loc[4] = {0.0, 0.0, 0.0, 0.0}, lmax[2] = {0.0, 0.0};
+    for (auto* b : bkts) {
+        bool boundary = false;
+        for (const auto* part : b->supersets()) {
+            if (part->primary_entity_rank() == meta.side_rank()) {
+                boundary = true;
+                break;
+            }
+        }
+        if (boundary) continue;
+        for (size_t in = 0; in < b->size(); ++in) {
+            const stk::mesh::Entity node = (*b)[in];
+            if (*stk::mesh::field_data(*iblank, node) != 1) continue;
+            const stk::mesh::Entity* edges = bulk.begin_edges(node);
+            const unsigned ne = bulk.num_edges(node);
+            bool near = false, other = false;
+            double sum = 0.0;
+            for (unsigned e = 0; e < ne; ++e) {
+                const stk::mesh::Entity* en = bulk.begin_nodes(edges[e]);
+                const stk::mesh::Entity nb = (en[0] == node) ? en[1] : en[0];
+                const int ib = *stk::mesh::field_data(*iblank, nb);
+                near = near || (ib == -1);
+                other = other || (ib != 1 && ib != -1);
+                sum += ((en[0] == node) ? 1.0 : -1.0) * mdot(edges[e]);
+            }
+            if (other || ne == 0) continue;
+            const double div = sum / (*stk::mesh::field_data(*rho, node) *
+                                      *stk::mesh::field_data(*dvol, node));
+            const int c = near ? 0 : 1;
+            loc[2 * c] += div * div;
+            loc[2 * c + 1] += 1.0;
+            lmax[c] = std::max(lmax[c], std::abs(div));
+        }
+    }
+    double glob[4], gmax[2];
+    MPI_Allreduce(loc, glob, 4, MPI_DOUBLE, MPI_SUM, m_comm);
+    MPI_Allreduce(lmax, gmax, 2, MPI_DOUBLE, MPI_MAX, m_comm);
+    int rank = 0;
+    MPI_Comm_rank(m_comm, &rank);
+    if (rank == 0) {
+        std::ofstream out("divergence_ugf.log", std::ios::app);
+        if (m_div_step <= 1 && m_div_pass == 0) {
+            out << "# step pass near_rms near_max n_near far_rms far_max "
+                   "n_far\n";
+        }
+        const auto rms = [](double s, double n) {
+            return n > 0 ? std::sqrt(s / n) : 0.0;
+        };
+        out << std::setprecision(6) << std::scientific << m_div_step << " "
+            << m_div_pass << " " << rms(glob[0], glob[1]) << " " << gmax[0]
+            << " " << static_cast<long>(glob[1]) << " " << rms(glob[2], glob[3])
+            << " " << gmax[1] << " " << static_cast<long>(glob[3]) << "\n";
+    }
+    ++m_div_pass;
 }
 
 void KynemaUGF::log_exchange_change()
