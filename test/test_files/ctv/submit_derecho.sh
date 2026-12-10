@@ -10,6 +10,8 @@
 # kynema_sgf, run on SGF_RANKS ranks.
 # Override the defaults below with environment variables, e.g.
 #   NRANKS=128 SGF_RANKS=96 UGF_RANKS=32 WALLTIME=01:00:00 ./submit_derecho.sh ...
+# NGPUS=4 asks for a GPU node (4 A100s) instead: NRANKS ranks (at most one
+# per GPU), each bound to its own GPU through NCAR's set_gpu_rank.
 # DRY_RUN=1 prints the qsub commands without submitting.
 
 set -euo pipefail
@@ -21,6 +23,7 @@ WALLTIME=${WALLTIME:-01:00:00}
 NRANKS=${NRANKS:-128}
 SGF_RANKS=${SGF_RANKS:-96}
 UGF_RANKS=${UGF_RANKS:-32}
+NGPUS=${NGPUS:-0}
 # Input file names, for other cases (e.g. the cylinder: cylinder.yaml and
 # cylinder-sgf.inp) and the job-name prefix
 DRIVER_INPUT=${DRIVER_INPUT:-ctv.yaml}
@@ -28,10 +31,18 @@ SGF_INPUT=${SGF_INPUT:-ctv-sgf.inp}
 NAME_PREFIX=${NAME_PREFIX:-ctv}
 
 if [[ $# -lt 2 ]]; then
-  sed -n '2,13p' "$0"; exit 1
+  sed -n '2,15p' "$0"; exit 1
 fi
 BIN=$(readlink -f "$1"); shift
 [[ -x "$BIN" ]] || { echo "not an executable: $BIN" >&2; exit 1; }
+if (( NGPUS > 0 )); then
+  (( NRANKS <= NGPUS )) || { echo "NRANKS > NGPUS: one rank per GPU" >&2; exit 1; }
+  SELECT="select=1:ncpus=64:ngpus=$NGPUS:mpiprocs=$NRANKS"
+  LAUNCH="--cpu-bind none set_gpu_rank"
+else
+  SELECT="select=1:ncpus=128:mpiprocs=$NRANKS"
+  LAUNCH="--cpu-bind core"
+fi
 (( SGF_RANKS + UGF_RANKS <= NRANKS )) || { echo "SGF_RANKS + UGF_RANKS > NRANKS" >&2; exit 1; }
 
 for root in "$@"; do
@@ -39,12 +50,12 @@ for root in "$@"; do
     dir=$(dirname "$(readlink -f "$inp")")
     name=${NAME_PREFIX}_$(basename "$(dirname "$dir")")_$(basename "$dir")
     if [[ -f "$dir/$DRIVER_INPUT" ]]; then
-      run="mpiexec -n $NRANKS -ppn $NRANKS --cpu-bind core '$BIN' --sgf $SGF_RANKS --ugf $UGF_RANKS $DRIVER_INPUT"
+      run="mpiexec -n $NRANKS -ppn $NRANKS $LAUNCH '$BIN' --sgf $SGF_RANKS --ugf $UGF_RANKS $DRIVER_INPUT"
     else
-      run="mpiexec -n $SGF_RANKS -ppn $SGF_RANKS --cpu-bind core '$BIN' $SGF_INPUT"
+      run="mpiexec -n $SGF_RANKS -ppn $SGF_RANKS $LAUNCH '$BIN' $SGF_INPUT"
     fi
     cmd=(qsub -A "$ACCOUNT" -q "$QUEUE" -l "job_priority=$PRIORITY"
-         -l "select=1:ncpus=128:mpiprocs=$NRANKS" -l "walltime=$WALLTIME"
+         -l "$SELECT" -l "walltime=$WALLTIME"
          -N "${name:0:60}" -j oe -o "$dir/pbs.log" -V
          -- /bin/bash -c "cd '$dir' && $run > run.log 2>&1")
     if [[ -n "${DRY_RUN:-}" ]]; then
