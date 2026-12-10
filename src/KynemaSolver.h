@@ -127,6 +127,8 @@ public:
     virtual std::string identifier() { return "KynemaSolver"; }
     virtual MPI_Comm comm() = 0;
     virtual int get_ncomps() { return 0; };
+    //! True if the solver started from a checkpoint/restart file
+    virtual bool is_restart() { return false; };
     void timing_details();
     //! Timer names
     std::vector<std::string> m_names{

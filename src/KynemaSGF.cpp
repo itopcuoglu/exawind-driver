@@ -2,6 +2,7 @@
 #include "ExchangeRelaxation.h"
 #include "src/incflo.H"
 #include "src/CFDSim.H"
+#include "src/utilities/IOManager.H"
 #include "src/core/SimTime.H"
 #include "src/core/FieldRepo.H"
 #include "src/core/field_ops.H"
@@ -68,6 +69,8 @@ void KynemaSGF::init_prolog(bool)
 }
 
 void KynemaSGF::init_epilog() {}
+
+bool KynemaSGF::is_restart() { return m_incflo.sim().io_manager().is_restart(); }
 
 void KynemaSGF::prepare_solver_prolog() {}
 

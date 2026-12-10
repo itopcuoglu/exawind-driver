@@ -47,6 +47,9 @@ private:
     //! Fringe velocity received at the previous step's first exchange
     //! (u^{n-1}), one entry per node component in bucket order; used with
     //! s_extrapolate_velocity
+    //! Fringe velocity received on the previous step's first exchange. Kept
+    //! in memory only: it is not in the UGF restart file, so the first step
+    //! after a restart is not extrapolated (SGF checkpoints its own history).
     std::vector<double> m_u_first;
     bool m_have_u_first{false};
     int m_vel_exchanges_in_step{0};
@@ -99,6 +102,7 @@ public:
     ~KynemaUGF();
     bool is_unstructured() override { return true; }
     bool is_amr() override { return false; }
+    bool is_restart() override;
     bool is_fixed_timestep_size() override;
     int overset_update_interval() override;
     int time_index() override;

@@ -82,6 +82,14 @@ void KynemaUGF::init_prolog(bool multi_solver_mode)
 
 void KynemaUGF::init_epilog() { m_sim.init_epilog(); }
 
+bool KynemaUGF::is_restart()
+{
+    bool restart = false;
+    for (auto* realm : m_sim.timeIntegrator_->realmVec_)
+        restart = restart || realm->restarted_simulation();
+    return restart;
+}
+
 void KynemaUGF::prepare_solver_prolog()
 {
     m_sim.timeIntegrator_->prepare_for_time_integration();
@@ -467,6 +475,12 @@ void KynemaUGF::velocity_extrapolation_update()
             static_cast<int>(stk::mesh::field_scalars_per_entity(*vel, *b));
         const double* fd = stk::mesh::field_data(*vel, *b);
         recv.insert(recv.end(), fd, fd + b->size() * nc);
+    }
+    if (!m_have_u_first && is_restart()) {
+        sierra::kynema_ugf::KynemaUGFEnv::self().kynema_ugfOutputP0()
+            << "KynemaUGF: restart, fringe-velocity history is not in the "
+               "restart file; this step's first pass is not extrapolated"
+            << std::endl;
     }
     if (m_have_u_first) {
         if (m_u_first.size() != recv.size()) {

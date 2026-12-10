@@ -91,7 +91,11 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
     # --- SGF ---
     sgf = (HERE / "cylinder-sgf.inp").read_text()
     sgf = sub(sgf, r"^time\.fixed_dt\s*=.*$", f"time.fixed_dt = {dt!r}", "sgf")
-    sgf = sub(sgf, r"^time\.plot_interval\s*=.*$", f"time.plot_interval = {out_every - s0}", "sgf")
+    # incflo counts plot steps from the restart step: an output step past the
+    # restart is reached after out_every - s0 steps; a periodic interval no
+    # longer than the restart step (spinup --plot-every) is kept as it is
+    plot = out_every - s0 if out_every > s0 else out_every
+    sgf = sub(sgf, r"^time\.plot_interval\s*=.*$", f"time.plot_interval = {plot}", "sgf")
     sgf = sub(
         sgf, r"^time\.checkpoint_interval\s*=.*$",
         f"time.checkpoint_interval = {write_restart - s0 if write_restart else -1}", "sgf")

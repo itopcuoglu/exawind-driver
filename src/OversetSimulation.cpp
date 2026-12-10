@@ -71,7 +71,21 @@ void OversetSimulation::initialize()
     }
 
     perform_overset_connectivity();
-    exchange_solution();
+
+    // On a restart every solver's fringe already holds the values it received
+    // in the last exchange before the checkpoint; exchanging again here would
+    // replace them with the donors' current state and the restarted run would
+    // differ from a continuous one. Only a fresh start needs this exchange.
+    int restart = 1;
+    for (auto& ss : m_solvers) restart = restart && ss->is_restart() ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &restart, 1, MPI_INT, MPI_LAND, m_comm);
+    if (restart != 0) {
+        m_printer.echo(
+            "Restart: keeping the checkpointed fringe values (no initial "
+            "solution exchange)");
+    } else {
+        exchange_solution();
+    }
 
     for (auto& ss : m_solvers) ss->call_prepare_solver_epilog();
 
