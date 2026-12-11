@@ -9,6 +9,7 @@
 #include "src/utilities/console_io.H"
 #include "AMReX.H"
 #include "AMReX_ParmParse.H"
+#include "AMReX_Reduce.H"
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -85,6 +86,7 @@ KynemaSGF::LaterPassPressure KynemaSGF::s_later_pass_pressure =
 bool KynemaSGF::s_pressure_time_levels = false;
 bool KynemaSGF::s_log_exchange = false;
 bool KynemaSGF::s_log_divergence = false;
+bool KynemaSGF::s_log_flux = false;
 bool KynemaSGF::s_ptl_first_pass = true;
 
 void KynemaSGF::pre_advance_stage0(size_t inonlin)
@@ -96,6 +98,8 @@ void KynemaSGF::pre_advance_stage0(size_t inonlin)
         m_log_pass = 0;
         ++m_div_step;
         m_div_pass = 0;
+        ++m_flux_step;
+        m_flux_pass = 0;
     }
     if (inonlin < 1) {
         m_incflo.sim().time().new_timestep();
@@ -150,6 +154,97 @@ void KynemaSGF::update_solution()
 {
     update_solution_received();
     if (s_log_divergence) log_fringe_divergence();
+    if (s_log_flux) log_fringe_flux();
+}
+
+void KynemaSGF::log_fringe_flux()
+{
+    // Closed surface: the faces between field cells (iblank_cell == 1) and
+    // fringe cells (iblank_cell == -1), level 0. The fringe region holds no
+    // mass sources (holes inside it are walls), so the exact net outward
+    // flux through this surface is zero. Per exchange, logged with the
+    // normal pointing out of the fringe region:
+    //   recv:  the received (UGF) velocity in the fringe cell
+    //   field: SGF's own velocity in the neighbouring field cell
+    //   face:  the average of the two
+    //   abs:   sum of |face flux|, the scale used to normalize the others
+    auto& repo = m_incflo.repo();
+    const auto& geom = repo.mesh().Geom(0);
+    const auto period = geom.periodicity();
+    const auto& vel = repo.get_field("velocity")(0);
+    const auto& ibc = repo.get_int_field("iblank_cell")(0);
+    amrex::MultiFab u(vel.boxArray(), vel.DistributionMap(), AMREX_SPACEDIM, 1);
+    u.setVal(0.0);
+    amrex::MultiFab::Copy(u, vel, 0, 0, AMREX_SPACEDIM, 0);
+    u.FillBoundary(period);
+    amrex::iMultiFab ic(ibc.boxArray(), ibc.DistributionMap(), 1, 1);
+    ic.setVal(0); // outside the domain: not a field cell, face skipped
+    amrex::iMultiFab::Copy(ic, ibc, 0, 0, 1, 0);
+    ic.FillBoundary(period);
+    const auto dx = geom.CellSizeArray();
+    const amrex::Real area[3] = {dx[1] * dx[2], dx[0] * dx[2], dx[0] * dx[1]};
+    const amrex::Real ax = area[0], ay = area[1], az = area[2];
+    const auto& ua = u.const_arrays();
+    const auto& ica = ic.const_arrays();
+    amrex::ReduceOps<
+        amrex::ReduceOpSum, amrex::ReduceOpSum, amrex::ReduceOpSum,
+        amrex::ReduceOpSum, amrex::ReduceOpSum>
+        rop;
+    amrex::ReduceData<
+        amrex::Real, amrex::Real, amrex::Real, amrex::Real, amrex::Real>
+        rdata(rop);
+    for (amrex::MFIter mfi(ic); mfi.isValid(); ++mfi) {
+        const amrex::Box bx = mfi.validbox();
+        const int nbx = mfi.LocalIndex();
+        rop.eval(
+            bx, rdata,
+            [=] AMREX_GPU_DEVICE(int i, int j, int k)
+                -> amrex::GpuTuple<
+                    amrex::Real, amrex::Real, amrex::Real, amrex::Real,
+                    amrex::Real> {
+                amrex::Real fr = 0.0, ff = 0.0, fa = 0.0, fs = 0.0, na = 0.0;
+                if (ica[nbx](i, j, k) != -1) return {fr, ff, fa, fs, na};
+                const auto& v = ua[nbx];
+                const int di[6] = {1, -1, 0, 0, 0, 0};
+                const int dj[6] = {0, 0, 1, -1, 0, 0};
+                const int dk[6] = {0, 0, 0, 0, 1, -1};
+                for (int f = 0; f < 6; ++f) {
+                    const int ii = i + di[f], jj = j + dj[f], kk = k + dk[f];
+                    if (ica[nbx](ii, jj, kk) != 1) continue;
+                    const int d = f / 2;
+                    const amrex::Real sgn = (f % 2 == 0) ? 1.0 : -1.0;
+                    const amrex::Real a =
+                        (d == 0) ? ax : ((d == 1) ? ay : az);
+                    const amrex::Real qr = sgn * v(i, j, k, d) * a;
+                    const amrex::Real qf = sgn * v(ii, jj, kk, d) * a;
+                    const amrex::Real qa = 0.5 * (qr + qf);
+                    fr += qr;
+                    ff += qf;
+                    fa += qa;
+                    fs += amrex::Math::abs(qa);
+                    na += a;
+                }
+                return {fr, ff, fa, fs, na};
+            });
+    }
+    auto hv = rdata.value(rop);
+    amrex::Real r[5] = {
+        amrex::get<0>(hv), amrex::get<1>(hv), amrex::get<2>(hv),
+        amrex::get<3>(hv), amrex::get<4>(hv)};
+    amrex::ParallelDescriptor::ReduceRealSum(r, 5);
+    if (amrex::ParallelDescriptor::IOProcessor()) {
+        static bool header = false;
+        std::ofstream out("flux_sgf.log", std::ios::app);
+        if (!header) {
+            header = true;
+            out << "# step pass net_recv net_field net_face sum_abs_face "
+                   "area (net_* / sum_abs_face = relative imbalance)\n";
+        }
+        out << std::setprecision(6) << std::scientific << m_flux_step << " "
+            << m_flux_pass << " " << r[0] << " " << r[1] << " " << r[2]
+            << " " << r[3] << " " << r[4] << "\n";
+    }
+    ++m_flux_pass;
 }
 
 void KynemaSGF::log_fringe_divergence()
