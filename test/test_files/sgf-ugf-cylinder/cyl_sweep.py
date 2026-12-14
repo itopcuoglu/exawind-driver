@@ -54,7 +54,9 @@ def tag_of(args):
     tag += f"_kf{args.sgf_keep_fringe}" if args.sgf_keep_fringe else ""
     tag += "_pm" if args.sgf_pin_pressure_mean else ""
     tag += "_pinc" if args.sgf_project_increment else ""
-    tag += {"none": "", "both": "_xv", "ugf": "_xvu", "sgf": "_xvs"}[args.extrap_vel]
+    tag += {"none": "", "both": "_xv", "ugf": "_xvu", "sgf": "_xvs",
+            "sgf2": "_xvs2"}[args.extrap_vel]
+    tag += "" if args.motion == "none" else f"_{args.motion}"
     if args.relax == "fixed":
         tag += f"_fixp{args.omega_p:g}" + (f"u{args.omega_u:g}" if args.omega_u != 1 else "")
     tag += "_log" if args.log_exchange else ""
@@ -114,6 +116,8 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
         sgf += "incflo.project_velocity_increment = 1\n"
     if args.extrap_vel in ("both", "sgf"):
         sgf += "incflo.overset_extrapolate_fringe_velocity = 1\n"
+    elif args.extrap_vel == "sgf2":
+        sgf += "incflo.overset_extrapolate_fringe_velocity = 2\n"
     (case / "cylinder-sgf.inp").write_text(sgf)
 
     # --- UGF ---
@@ -148,6 +152,25 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
             "      restart_data_base_name: rst/cylinder.rst\n"
             f"      restart_frequency: {write_restart or 100000000}\n\n")
     ugf = sub(ugf, r"^(    output:\n)", restart_block + r"\1", "ugf")
+    if args.motion != "none":
+        # Prescribed motion of the near-body block, starting at the run's
+        # first time (Nalu measures the motion from start_time, default 0)
+        t0 = spinup["time"] if restart else 0.0
+        motion = {
+            "rot": ("      - type: rotation\n"
+                    f"        start_time: {t0!r}\n"
+                    "        omega: 0.1\n"
+                    "        axis: [0.0, 0.0, 1.0]\n"
+                    "        centroid: [0.0, 0.0, 0.0]\n"),
+            "osc": ("      - type: oscillation\n"
+                    f"        start_time: {t0!r}\n"
+                    "        period: 5.0\n"
+                    "        amplitude: 0.25\n"
+                    "        direction: [0.0, 1.0, 0.0]\n"),
+        }[args.motion]
+        ugf = sub(ugf, r"^(    initial_conditions:\n)",
+                  "    mesh_motion:\n    - name: mover\n      mesh_parts: [block_2]\n"
+                  "      motion:\n" + motion + "\n" + r"\1", "ugf")
     (case / "cylinder-ugf.yaml").write_text(ugf)
 
     # --- driver ---
@@ -161,6 +184,8 @@ def write_case(case, args, dt, nsteps, nl, out_every, spinup=None, write_restart
         opts += ["log_exchange_changes: true"]
     if args.log_div:
         opts += ["log_fringe_divergence: true"]
+    if args.log_flux:
+        opts += ["log_fringe_flux: true"]
     if args.extrap_vel in ("both", "ugf"):
         opts += ["ugf_extrapolate_fringe_velocity: true"]
     if args.relax == "fixed":
@@ -251,8 +276,14 @@ def main():
         s.add_argument("--log-div", action="store_true",
                        help="log the velocity divergence next to the fringe on every exchange")
         s.add_argument("--extrap-vel", nargs="?", const="both", default="none",
-                   choices=["none", "both", "ugf", "sgf"],
-                       help="first pass: fringe velocity 2 u^n - u^{n-1} in both solvers")
+                   choices=["none", "both", "ugf", "sgf", "sgf2"],
+                       help="first pass: fringe velocity 2 u^n - u^{n-1} in both solvers "
+                            "(sgf2: SGF only, from the last pass of the previous two steps)")
+        s.add_argument("--motion", choices=["none", "rot", "osc"], default="none",
+                       help="prescribed motion of the near-body block: rotation "
+                            "(omega 0.1) or y-oscillation (amplitude 0.25, period 5)")
+        s.add_argument("--log-flux", action="store_true",
+                       help="log the net mass flux through SGF's fringe surface")
         s.add_argument("--ugf-tol", type=float, default=1e-8,
                        help="UGF linear solver tolerance (test input: 1e-5)")
     s = sp.choices["spinup"]
