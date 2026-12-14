@@ -267,6 +267,7 @@ int main(int argc, char** argv)
     }
     if (node["log_iblank_counts"] && node["log_iblank_counts"].as<bool>()) {
         driver::KynemaSGF::s_log_iblank = true;
+        driver::KynemaUGF::s_log_iblank = true;
     }
     if (node["ugf_extrapolate_fringe_velocity"] &&
         node["ugf_extrapolate_fringe_velocity"].as<bool>()) {

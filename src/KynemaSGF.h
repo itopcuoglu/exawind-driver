@@ -38,6 +38,9 @@ private:
     //! iblank count log (s_log_iblank): step and pass counters
     int m_ib_step{0};
     int m_ib_pass{0};
+    //! First-exchange hole/fringe/field-next-to-hole cells (level, type,
+    //! x, y, z), gathered to iblank_cells_sgf.txt
+    std::vector<double> m_ib_cells;
     void log_iblank_counts();
     //! Fringe pressure received at this step's and the previous step's
     //! first exchange (UGF p^n and p^{n-1}); used with pressure_time_levels

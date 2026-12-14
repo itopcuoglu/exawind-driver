@@ -212,6 +212,72 @@ void KynemaSGF::log_iblank_counts()
             amrex::get<3>(r)};
         amrex::ParallelDescriptor::ReduceLongSum(
             counts[lev].data(), 4);
+        // At the first exchange, also keep the location of every hole,
+        // fringe and field-next-to-hole cell (iblank_cells_sgf.txt)
+        if (m_ib_step == 0 && m_ib_pass == 0) {
+            const auto& geom = repo.mesh().Geom(lev);
+            const auto plo = geom.ProbLoArray();
+            const auto dx = geom.CellSizeArray();
+            for (amrex::MFIter mfi(ic); mfi.isValid(); ++mfi) {
+                const amrex::Box gbx = amrex::grow(mfi.validbox(), 1);
+                amrex::IArrayBox h(gbx, 1, amrex::The_Pinned_Arena());
+                h.copy<amrex::RunOn::Device>(ic[mfi]);
+                amrex::Gpu::streamSynchronize();
+                const auto a = h.const_array();
+                amrex::LoopOnCpu(
+                    mfi.validbox(), [&](int i, int j, int k) noexcept {
+                        const int v = a(i, j, k);
+                        int type = 1;
+                        if (v == 0 || v == -1) {
+                            type = v;
+                        } else if (
+                            a(i - 1, j, k) == 0 || a(i + 1, j, k) == 0 ||
+                            a(i, j - 1, k) == 0 || a(i, j + 1, k) == 0 ||
+                            a(i, j, k - 1) == 0 || a(i, j, k + 1) == 0) {
+                            type = 2;
+                        }
+                        if (type == 1) {
+                            return;
+                        }
+                        m_ib_cells.insert(
+                            m_ib_cells.end(),
+                            {static_cast<double>(lev),
+                             static_cast<double>(type),
+                             plo[0] + (i + 0.5) * dx[0],
+                             plo[1] + (j + 0.5) * dx[1],
+                             plo[2] + (k + 0.5) * dx[2]});
+                    });
+            }
+        }
+    }
+    if (m_ib_step == 0 && m_ib_pass == 0) {
+        const int nloc = static_cast<int>(m_ib_cells.size());
+        const auto nall = amrex::ParallelDescriptor::Gather(
+            nloc, amrex::ParallelDescriptor::IOProcessorNumber());
+        std::vector<int> disp(nall.size(), 0);
+        int ntot = 0;
+        for (size_t r = 0; r < nall.size(); ++r) {
+            disp[r] = ntot;
+            ntot += nall[r];
+        }
+        std::vector<double> all(
+            amrex::ParallelDescriptor::IOProcessor() ? ntot : 0);
+        amrex::ParallelDescriptor::Gatherv(
+            m_ib_cells.data(), nloc, all.data(), nall, disp,
+            amrex::ParallelDescriptor::IOProcessorNumber());
+        if (amrex::ParallelDescriptor::IOProcessor()) {
+            std::ofstream out("iblank_cells_sgf.txt");
+            out << "# level type(0 hole, -1 fringe, 2 field next to hole) "
+                   "x y z\n";
+            out << std::setprecision(8);
+            for (int n = 0; n + 4 < ntot; n += 5) {
+                out << static_cast<int>(all[n]) << " "
+                    << static_cast<int>(all[n + 1]) << " " << all[n + 2]
+                    << " " << all[n + 3] << " " << all[n + 4] << "\n";
+            }
+        }
+        m_ib_cells.clear();
+        m_ib_cells.shrink_to_fit();
     }
     if (amrex::ParallelDescriptor::IOProcessor()) {
         static bool header = false;

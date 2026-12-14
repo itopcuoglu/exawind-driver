@@ -104,6 +104,7 @@ void KynemaUGF::prepare_solver_epilog()
 bool KynemaUGF::s_pressure_time_levels = false;
 bool KynemaUGF::s_log_exchange = false;
 bool KynemaUGF::s_log_divergence = false;
+bool KynemaUGF::s_log_iblank = false;
 bool KynemaUGF::s_extrapolate_velocity = false;
 KynemaUGF::FirstPass KynemaUGF::s_ptl_first_pass =
     KynemaUGF::FirstPass::Extrapolate;
@@ -189,6 +190,74 @@ void KynemaUGF::update_solution()
     if (s_log_exchange || exchange_relaxation::active()) log_exchange_change();
     if (s_pressure_time_levels) pressure_time_levels_update();
     if (s_log_divergence) log_fringe_divergence();
+    if (s_log_iblank && !m_ib_done) log_iblank_nodes();
+}
+
+void KynemaUGF::log_iblank_nodes()
+{
+    m_ib_done = true;
+    const auto& realms = m_sim.timeIntegrator_->realmVec_;
+    if (realms.size() != 1u) {
+        throw std::runtime_error(
+            "log_iblank_counts supports one UGF realm per solver");
+    }
+    auto* realm = realms.at(0);
+    auto& meta = realm->meta_data();
+    auto& bulk = realm->bulk_data();
+    using F = stk::mesh::Field<double>;
+    const auto* coords = dynamic_cast<const F*>(meta.coordinate_field());
+    const auto* iblank =
+        meta.get_field<int>(stk::topology::NODE_RANK, "iblank");
+    if (!coords || !iblank) {
+        throw std::runtime_error("log_iblank_counts: missing UGF field");
+    }
+    // Owned nodes: counts of hole (0), fringe (-1), field (1); locations
+    // of the hole and fringe nodes
+    const stk::mesh::Selector sel =
+        meta.locally_owned_part() & stk::mesh::selectField(*iblank);
+    double cnt[3] = {0.0, 0.0, 0.0};
+    std::vector<double> rec;
+    for (const auto* b : bulk.get_buckets(stk::topology::NODE_RANK, sel)) {
+        for (const auto node : *b) {
+            const int ib = *stk::mesh::field_data(*iblank, node);
+            const double* x = stk::mesh::field_data(*coords, node);
+            if (ib == 1) {
+                cnt[2] += 1.0;
+                continue;
+            }
+            cnt[ib == 0 ? 0 : 1] += 1.0;
+            rec.insert(
+                rec.end(), {static_cast<double>(ib), x[0], x[1], x[2]});
+        }
+    }
+    double gcnt[3];
+    MPI_Allreduce(cnt, gcnt, 3, MPI_DOUBLE, MPI_SUM, m_comm);
+    int rank = 0, nproc = 1;
+    MPI_Comm_rank(m_comm, &rank);
+    MPI_Comm_size(m_comm, &nproc);
+    const int nloc = static_cast<int>(rec.size());
+    std::vector<int> nall(nproc, 0), disp(nproc, 0);
+    MPI_Gather(&nloc, 1, MPI_INT, nall.data(), 1, MPI_INT, 0, m_comm);
+    int ntot = 0;
+    for (int r = 0; r < nproc; ++r) {
+        disp[r] = ntot;
+        ntot += nall[r];
+    }
+    std::vector<double> all(rank == 0 ? ntot : 0);
+    MPI_Gatherv(
+        rec.data(), nloc, MPI_DOUBLE, all.data(), nall.data(), disp.data(),
+        MPI_DOUBLE, 0, m_comm);
+    if (rank == 0) {
+        std::ofstream out("iblank_nodes_ugf.txt");
+        out << "# owned nodes: hole " << static_cast<long>(gcnt[0])
+            << " fringe " << static_cast<long>(gcnt[1]) << " field "
+            << static_cast<long>(gcnt[2]) << "\n# iblank x y z\n";
+        out << std::setprecision(8);
+        for (int n = 0; n + 3 < ntot; n += 4) {
+            out << static_cast<int>(all[n]) << " " << all[n + 1] << " "
+                << all[n + 2] << " " << all[n + 3] << "\n";
+        }
+    }
 }
 
 void KynemaUGF::log_fringe_divergence()
