@@ -35,6 +35,10 @@ private:
     int m_flux_step{0};
     int m_flux_pass{0};
     void log_fringe_flux();
+    //! iblank count log (s_log_iblank): step and pass counters
+    int m_ib_step{0};
+    int m_ib_pass{0};
+    void log_iblank_counts();
     //! Fringe pressure received at this step's and the previous step's
     //! first exchange (UGF p^n and p^{n-1}); used with pressure_time_levels
     std::vector<std::unique_ptr<amrex::MultiFab>> m_p_first;
@@ -64,6 +68,10 @@ public:
     //! Log, per exchange, the net mass flux out of SGF's fringe region
     //! through the faces between field and fringe cells (flux_sgf.log)
     static bool s_log_flux;
+    //! Log, per exchange and per level, the number of hole, fringe and
+    //! field cells and of field cells sharing a face with a hole cell
+    //! (iblank_sgf.log)
+    static bool s_log_iblank;
     //! With pressure_time_levels: apply the first-pass rule (1.5 p^n -
     //! 0.5 p^{n-1}); if false, the first pass keeps the received p^n
     static bool s_ptl_first_pass;

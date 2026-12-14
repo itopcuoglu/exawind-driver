@@ -1,4 +1,5 @@
 #include "KynemaSGF.h"
+#include <array>
 #include "ExchangeRelaxation.h"
 #include "src/incflo.H"
 #include "src/CFDSim.H"
@@ -87,6 +88,7 @@ bool KynemaSGF::s_pressure_time_levels = false;
 bool KynemaSGF::s_log_exchange = false;
 bool KynemaSGF::s_log_divergence = false;
 bool KynemaSGF::s_log_flux = false;
+bool KynemaSGF::s_log_iblank = false;
 bool KynemaSGF::s_ptl_first_pass = true;
 
 void KynemaSGF::pre_advance_stage0(size_t inonlin)
@@ -100,6 +102,8 @@ void KynemaSGF::pre_advance_stage0(size_t inonlin)
         m_div_pass = 0;
         ++m_flux_step;
         m_flux_pass = 0;
+        ++m_ib_step;
+        m_ib_pass = 0;
     }
     if (inonlin < 1) {
         m_incflo.sim().time().new_timestep();
@@ -155,6 +159,74 @@ void KynemaSGF::update_solution()
     update_solution_received();
     if (s_log_divergence) log_fringe_divergence();
     if (s_log_flux) log_fringe_flux();
+    if (s_log_iblank) log_iblank_counts();
+}
+
+void KynemaSGF::log_iblank_counts()
+{
+    // Per level: hole (0), fringe (-1) and field (1) cells, and field cells
+    // with a face neighbour that is a hole cell on the same level (a field
+    // cell should only border fringe or field cells)
+    auto& repo = m_incflo.repo();
+    const int nlev = repo.num_active_levels();
+    std::vector<std::array<amrex::Long, 4>> counts(nlev);
+    for (int lev = 0; lev < nlev; ++lev) {
+        const auto& ibc = repo.get_int_field("iblank_cell")(lev);
+        amrex::iMultiFab ic(ibc.boxArray(), ibc.DistributionMap(), 1, 1);
+        ic.setVal(1); // ghosts not filled from this level: not holes
+        amrex::iMultiFab::Copy(ic, ibc, 0, 0, 1, 0);
+        ic.FillBoundary(repo.mesh().Geom(lev).periodicity());
+        const auto& ica = ic.const_arrays();
+        amrex::ReduceOps<
+            amrex::ReduceOpSum, amrex::ReduceOpSum, amrex::ReduceOpSum,
+            amrex::ReduceOpSum>
+            rop;
+        amrex::ReduceData<amrex::Long, amrex::Long, amrex::Long, amrex::Long>
+            rdata(rop);
+        for (amrex::MFIter mfi(ic); mfi.isValid(); ++mfi) {
+            const amrex::Box bx = mfi.validbox();
+            const int nbx = mfi.LocalIndex();
+            rop.eval(
+                bx, rdata,
+                [=] AMREX_GPU_DEVICE(int i, int j, int k)
+                    -> amrex::GpuTuple<
+                        amrex::Long, amrex::Long, amrex::Long, amrex::Long> {
+                    const auto& a = ica[nbx];
+                    const int v = a(i, j, k);
+                    amrex::Long adj = 0;
+                    if (v == 1 &&
+                        (a(i - 1, j, k) == 0 || a(i + 1, j, k) == 0 ||
+                         a(i, j - 1, k) == 0 || a(i, j + 1, k) == 0 ||
+                         a(i, j, k - 1) == 0 || a(i, j, k + 1) == 0)) {
+                        adj = 1;
+                    }
+                    return {
+                        static_cast<amrex::Long>(v == 0),
+                        static_cast<amrex::Long>(v == -1),
+                        static_cast<amrex::Long>(v == 1), adj};
+                });
+        }
+        auto r = rdata.value(rop);
+        counts[lev] = {
+            amrex::get<0>(r), amrex::get<1>(r), amrex::get<2>(r),
+            amrex::get<3>(r)};
+        amrex::ParallelDescriptor::ReduceLongSum(
+            counts[lev].data(), 4);
+    }
+    if (amrex::ParallelDescriptor::IOProcessor()) {
+        static bool header = false;
+        std::ofstream out("iblank_sgf.log", std::ios::app);
+        if (!header) {
+            header = true;
+            out << "# step pass level hole fringe field field_next_to_hole\n";
+        }
+        for (int lev = 0; lev < nlev; ++lev) {
+            out << m_ib_step << " " << m_ib_pass << " " << lev << " "
+                << counts[lev][0] << " " << counts[lev][1] << " "
+                << counts[lev][2] << " " << counts[lev][3] << "\n";
+        }
+    }
+    ++m_ib_pass;
 }
 
 void KynemaSGF::log_fringe_flux()
